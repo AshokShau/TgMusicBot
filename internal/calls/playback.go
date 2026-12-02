@@ -57,8 +57,7 @@ func failedPlayback(call *AssistantAccount, err error) error {
 }
 
 func telegramErrorCode(err error) string {
-	var rpc *gogram.ErrResponseCode
-	if errors.As(err, &rpc) {
+	if rpc, ok := errors.AsType[*gogram.ErrResponseCode](err); ok {
 		return rpc.Message
 	}
 	return ""
