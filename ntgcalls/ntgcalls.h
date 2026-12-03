@@ -155,6 +155,7 @@ typedef enum {
     NTG_CODEC_VP8,
     NTG_CODEC_VP9,
     NTG_CODEC_AV1,
+    NTG_CODEC_H265,
 } ntg_codec;
 
 typedef enum {
