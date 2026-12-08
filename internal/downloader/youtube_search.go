@@ -18,6 +18,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"regexp"
 	"slices"
@@ -140,6 +141,13 @@ var (
 	playlistIDRe1                  = regexp.MustCompile(`(?i)(?:youtube\.com|music\.youtube\.com).*(?:\?|&)list=([A-Za-z0-9_-]+)`)
 	playlistIDRe2                  = regexp.MustCompile(`list=([0-9A-Za-z_-]+)`)
 	ytTimestampRe                  = regexp.MustCompile(`^\d{1,2}(?::\d{2}){1,2}$`)
+	ytWebConfigRe                  = regexp.MustCompile(`"(INNERTUBE_API_KEY|INNERTUBE_CLIENT_VERSION|VISITOR_DATA)":"([^"]+)"`)
+	ytSearchClient                 = func() *http.Client {
+		jar, _ := cookiejar.New(nil)
+		webClient := *client
+		webClient.Jar = jar
+		return &webClient
+	}()
 )
 
 // setYTHeadersWithProfile sets standard headers for YouTube InnerTube API
@@ -206,15 +214,9 @@ func formatYTErr(action string, statusCode int, statusText string, body []byte) 
 
 func ytRequest(ctx context.Context, path string, extraFields map[string]any, accept func(map[string]any) bool, profileOverride ...ytClientProfile) (map[string]any, error) {
 	var lastErr error
-	var searchErr error
-	searchRequest := path == "/youtubei/v1/search"
-	searchQuery, _ := extraFields["query"].(string)
 	profiles := ytProfiles
 	if len(profileOverride) > 0 {
 		profiles = profileOverride
-	}
-	if searchRequest {
-		profiles = slices.DeleteFunc(slices.Clone(profiles), func(prof ytClientProfile) bool { return prof.EmbedURL != "" })
 	}
 
 	for i, prof := range profiles {
@@ -275,16 +277,6 @@ func ytRequest(ctx context.Context, path string, extraFields map[string]any, acc
 		if accept != nil && accept(out) {
 			return out, nil
 		}
-		if searchRequest {
-			if err := youtubeSearchResponseError(out); err != nil {
-				log.Debugf("YouTube %s response with %s for query %q failed: %v", path, prof.ClientName, searchQuery, err)
-				if searchErr == nil || errors.Is(searchErr, errYouTubeSearchNoResults) {
-					searchErr = err
-				}
-				continue
-			}
-		}
-
 		if accept != nil {
 			lastErr = fmt.Errorf("youtube %s (%s): response rejected (empty/invalid)", path, prof.ClientName)
 			log.Debugf("%v", lastErr)
@@ -300,10 +292,6 @@ func ytRequest(ctx context.Context, path string, extraFields map[string]any, acc
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if searchErr != nil {
-		log.Warnf("YouTube %s search for query %q failed across client profiles: %v", path, searchQuery, searchErr)
-		return nil, searchErr
-	}
 	return nil, lastErr
 }
 
@@ -312,41 +300,117 @@ func ytPost(ctx context.Context, path string, extraFields map[string]any) (map[s
 }
 
 func searchYouTube(query string, limit int, parentContext ...context.Context) ([]utils.GetUrlTrack, error) {
+	query = strings.TrimSpace(query)
+	if query == "" || limit <= 0 {
+		return []utils.GetUrlTrack{}, nil
+	}
 	parent := context.Background()
 	if len(parentContext) > 0 {
 		parent = parentContext[0]
 	}
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 
-	var tracks []utils.GetUrlTrack
-	_, err := ytRequest(ctx, "/youtubei/v1/search", map[string]any{"query": query}, func(data map[string]any) bool {
-		var found []utils.GetUrlTrack
-		parseResults(data, &found, limit)
-		if len(found) == 0 {
-			return false
-		}
-		tracks = found
-		return true
-	})
-
-	if len(tracks) > 0 {
-		if tracks[0].Duration == 0 && len(ytProfiles) > 0 {
-			metadataCtx, metadataCancel := context.WithTimeout(ctx, 3*time.Second)
-			if metadata, metadataErr := getYouTubeVideo(metadataCtx, tracks[0].Id, ytProfiles[0]); metadataErr == nil && len(metadata.Results) > 0 {
-				tracks[0].Duration = metadata.Results[0].Duration
-			}
-			metadataCancel()
-		}
-		return tracks, nil
+	pageURL := ytBaseURL + "/results?search_query=" + url.QueryEscape(query)
+	pageReq, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build YouTube search request: %w", err)
 	}
-	if errors.Is(err, errYouTubeSearchNoResults) {
-		return []utils.GetUrlTrack{}, nil
-	}
+	pageReq.Header.Set("User-Agent", defaultUserAgent)
+	pageReq.Header.Set("Accept", "text/html,application/xhtml+xml")
+	pageReq.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	pageResp, err := ytSearchClient.Do(pageReq)
 	if err != nil {
 		return nil, fmt.Errorf("YouTube search for %q: %w", query, err)
 	}
-	return nil, fmt.Errorf("YouTube search for %q returned no results across client profiles", query)
+	page, readErr := io.ReadAll(io.LimitReader(pageResp.Body, 5*1024*1024))
+	_ = pageResp.Body.Close()
+	if pageResp.StatusCode != http.StatusOK {
+		return nil, formatYTErr("YouTube search", pageResp.StatusCode, pageResp.Status, page)
+	}
+	if readErr != nil {
+		return nil, fmt.Errorf("read YouTube search page: %w", readErr)
+	}
+
+	var initialData map[string]any
+	for _, marker := range [][]byte{[]byte("var ytInitialData = "), []byte("window[\"ytInitialData\"] = ")} {
+		if start := bytes.Index(page, marker); start >= 0 {
+			if err := json.NewDecoder(bytes.NewReader(page[start+len(marker):])).Decode(&initialData); err == nil {
+				var tracks []utils.GetUrlTrack
+				parseResults(initialData["contents"], &tracks, limit)
+				if len(tracks) > 0 {
+					return tracks, nil
+				}
+				if err := youtubeSearchResponseError(initialData); err != nil {
+					if errors.Is(err, errYouTubeSearchNoResults) {
+						return []utils.GetUrlTrack{}, nil
+					}
+					return nil, err
+				}
+			}
+			break
+		}
+	}
+
+	webConfig := make(map[string]string)
+	for _, match := range ytWebConfigRe.FindAllSubmatch(page, -1) {
+		webConfig[string(match[1])] = string(match[2])
+	}
+	if webConfig["INNERTUBE_API_KEY"] == "" || webConfig["INNERTUBE_CLIENT_VERSION"] == "" {
+		return nil, fmt.Errorf("YouTube search for %q: page did not contain usable search data or client configuration", query)
+	}
+	clientContext := map[string]any{
+		"clientName": "WEB", "clientVersion": webConfig["INNERTUBE_CLIENT_VERSION"],
+		"hl": "en", "gl": "US", "originalUrl": pageURL, "platform": "DESKTOP",
+	}
+	if visitor := webConfig["VISITOR_DATA"]; visitor != "" {
+		clientContext["visitorData"] = visitor
+	}
+	payload, err := json.Marshal(map[string]any{
+		"context": map[string]any{"client": clientContext}, "query": query,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode YouTube search request: %w", err)
+	}
+	apiURL := ytBaseURL + "/youtubei/v1/search?prettyPrint=false&key=" + url.QueryEscape(webConfig["INNERTUBE_API_KEY"])
+	apiReq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("build YouTube search API request: %w", err)
+	}
+	apiReq.Header.Set("Content-Type", "application/json")
+	apiReq.Header.Set("User-Agent", defaultUserAgent)
+	apiReq.Header.Set("Origin", ytBaseURL)
+	apiReq.Header.Set("Referer", pageURL)
+	apiReq.Header.Set("X-YouTube-Client-Name", "1")
+	apiReq.Header.Set("X-YouTube-Client-Version", webConfig["INNERTUBE_CLIENT_VERSION"])
+	if visitor := webConfig["VISITOR_DATA"]; visitor != "" {
+		apiReq.Header.Set("X-Goog-Visitor-Id", visitor)
+	}
+	apiResp, err := ytSearchClient.Do(apiReq)
+	if err != nil {
+		return nil, fmt.Errorf("YouTube search for %q: %w", query, err)
+	}
+	defer apiResp.Body.Close()
+	if apiResp.StatusCode != http.StatusOK {
+		snippet, _ := io.ReadAll(io.LimitReader(apiResp.Body, 2048))
+		return nil, formatYTErr("YouTube search API", apiResp.StatusCode, apiResp.Status, snippet)
+	}
+	var data map[string]any
+	if err := json.NewDecoder(io.LimitReader(apiResp.Body, 10*1024*1024)).Decode(&data); err != nil {
+		return nil, fmt.Errorf("decode YouTube search response: %w", err)
+	}
+	var tracks []utils.GetUrlTrack
+	parseResults(data["contents"], &tracks, limit)
+	if len(tracks) > 0 {
+		return tracks, nil
+	}
+	if err := youtubeSearchResponseError(data); err != nil {
+		if errors.Is(err, errYouTubeSearchNoResults) {
+			return []utils.GetUrlTrack{}, nil
+		}
+		return nil, err
+	}
+	return nil, fmt.Errorf("YouTube search for %q returned no playable videos", query)
 }
 
 func youtubeSearchResponseError(data map[string]any) error {

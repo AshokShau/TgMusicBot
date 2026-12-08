@@ -10,6 +10,7 @@ package bot
 
 import (
 	"ashokshau/tgmusic/internal/db"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,32 +21,14 @@ import (
 	td "github.com/AshokShau/gotdbot"
 )
 
-var (
-	broadcastCancelFlag atomic.Bool
-	broadcastInProgress atomic.Bool
-)
+// 0 = idle, 1 = sending, 2 = stopping.
+var broadcastState atomic.Int32
 
 func getFloodWait(err error) int {
-	if err == nil {
-		return 0
-	}
-
-	type retryError interface {
-		GetRetryAfter() int
-	}
-
-	if re, ok := err.(retryError); ok {
-		return re.GetRetryAfter()
-	}
-
-	if tdErr, ok := err.(*td.Error); ok {
+	var tdErr *td.Error
+	if errors.As(err, &tdErr) {
 		return tdErr.GetRetryAfter()
 	}
-
-	if tdErr, ok := err.(td.Error); ok {
-		return tdErr.GetRetryAfter()
-	}
-
 	return 0
 }
 
@@ -54,13 +37,13 @@ func cancelBroadcastHandler(c *td.Client, m *td.Message) error {
 		return td.EndGroups
 	}
 
-	if !broadcastInProgress.Load() {
+	if broadcastState.Load() == 0 {
 		_, _ = m.ReplyText(c, "No broadcast in progress.", nil)
 		return td.EndGroups
 	}
 
-	broadcastCancelFlag.Store(true)
-	_, _ = m.ReplyText(c, "Broadcast stopped.", nil)
+	broadcastState.CompareAndSwap(1, 2)
+	_, _ = m.ReplyText(c, "Stopping broadcast...", nil)
 	return td.EndGroups
 }
 
@@ -69,7 +52,7 @@ func broadcastHandler(c *td.Client, m *td.Message) error {
 		return td.EndGroups
 	}
 
-	if broadcastInProgress.Load() {
+	if broadcastState.Load() != 0 {
 		_, _ = m.ReplyText(c, "A broadcast is already in progress.", nil)
 		return td.EndGroups
 	}
@@ -112,24 +95,39 @@ Examples:
 		}
 	}
 
-	chats, _ := db.Instance.GetAllChats()
-	users, _ := db.Instance.GetAllUsers()
-
-	groupsMap := make(map[int64]bool)
-	for _, id := range chats {
-		groupsMap[id] = true
+	var chats, users []int64
+	if mode != "user" {
+		chats, err = db.Instance.GetAllChats()
+		if err != nil {
+			_, _ = m.ReplyText(c, fmt.Sprintf("Could not load broadcast groups: %v", err), nil)
+			return td.EndGroups
+		}
+	}
+	if mode != "chat" {
+		users, err = db.Instance.GetAllUsers()
+		if err != nil {
+			_, _ = m.ReplyText(c, fmt.Sprintf("Could not load broadcast users: %v", err), nil)
+			return td.EndGroups
+		}
 	}
 
+	groupsMap := make(map[int64]bool, len(chats))
+	seen := make(map[int64]bool, len(chats)+len(users))
 	var targets []int64
-
-	switch mode {
-	case "chat":
-		targets = append(targets, chats...)
-	case "user":
-		targets = append(targets, users...)
-	case "both":
-		targets = append(targets, chats...)
-		targets = append(targets, users...)
+	for _, id := range chats {
+		if id == 0 || id == c.Me().Id || seen[id] {
+			continue
+		}
+		seen[id] = true
+		groupsMap[id] = true
+		targets = append(targets, id)
+	}
+	for _, id := range users {
+		if id == 0 || id == c.Me().Id || seen[id] {
+			continue
+		}
+		seen[id] = true
+		targets = append(targets, id)
 	}
 
 	if len(targets) == 0 {
@@ -137,34 +135,74 @@ Examples:
 		return td.EndGroups
 	}
 
-	broadcastCancelFlag.Store(false)
-	broadcastInProgress.Store(true)
+	if !broadcastState.CompareAndSwap(0, 1) {
+		_, _ = m.ReplyText(c, "A broadcast is already in progress.", nil)
+		return td.EndGroups
+	}
 
-	sentMsg, _ := m.ReplyText(c, "Broadcast started.", nil)
+	sentMsg, err := m.ReplyText(c, fmt.Sprintf("Broadcast started. Targets: %d", len(targets)), nil)
+	if err != nil {
+		broadcastState.Store(0)
+		return err
+	}
 
 	go func() {
-		defer broadcastInProgress.Store(false)
+		defer broadcastState.Store(0)
 
 		var failedBuilder strings.Builder
-		count, ucount := 0, 0
+		count, ucount, failed := 0, 0, 0
+		stopped := false
 
 		for _, chatID := range targets {
-			if broadcastCancelFlag.Load() {
-				_, _ = sentMsg.EditText(
-					c,
-					fmt.Sprintf("Broadcast stopped.\nGroups: %d\nUsers: %d", count, ucount),
-					nil,
-				)
-				return
+			if broadcastState.Load() == 2 {
+				stopped = true
+				break
 			}
 
 			var errSend error
-			if copyMode {
-				_, errSend = reply.Copy(c, chatID, &td.CopyMessageOpts{
-					ReplyMarkup: reply.ReplyMarkup,
-				})
-			} else {
-				_, errSend = reply.Forward(c, chatID, &td.ForwardMessageOpts{})
+			if groupsMap[chatID] {
+				_, errSend = c.GetChat(chatID)
+			}
+			if broadcastState.Load() == 2 {
+				stopped = true
+				break
+			}
+			if errSend == nil {
+				floodDeadline := time.Now().Add(2 * time.Minute)
+				for {
+					if broadcastState.Load() == 2 {
+						stopped = true
+						break
+					}
+					if copyMode {
+						_, errSend = reply.Copy(c, chatID, &td.CopyMessageOpts{ReplyMarkup: reply.ReplyMarkup})
+					} else {
+						_, errSend = reply.Forward(c, chatID, &td.ForwardMessageOpts{})
+					}
+					if errSend == nil {
+						break
+					}
+					wait := getFloodWait(errSend)
+					if wait <= 0 {
+						break
+					}
+					retryAt := time.Now().Add(time.Duration(wait+1) * time.Second)
+					if retryAt.After(floodDeadline) {
+						break
+					}
+					c.Logger.Warn("Broadcast flood wait", "chat_id", chatID, "retry_after_seconds", wait)
+					for time.Now().Before(retryAt) && broadcastState.Load() != 2 {
+						pause := min(time.Until(retryAt), time.Second)
+						time.Sleep(pause)
+					}
+					if broadcastState.Load() == 2 {
+						stopped = true
+						break
+					}
+				}
+			}
+			if stopped {
+				break
 			}
 
 			if errSend == nil {
@@ -173,19 +211,23 @@ Examples:
 				} else {
 					ucount++
 				}
-				time.Sleep(200 * time.Millisecond)
 			} else {
-				wait := getFloodWait(errSend)
-				if wait > 0 {
-					time.Sleep(time.Duration(wait+30) * time.Second)
-					continue
-				}
+				failed++
+				c.Logger.Warn("Broadcast delivery failed", "chat_id", chatID, "error", errSend)
 				failedBuilder.WriteString(fmt.Sprintf("%d - %v\n", chatID, errSend))
 			}
+			time.Sleep(200 * time.Millisecond)
 		}
 
-		text := fmt.Sprintf("Broadcast ended.\nGroups: %d\nUsers: %d", count, ucount)
+		status := "ended"
+		if stopped {
+			status = "stopped"
+		}
+		text := fmt.Sprintf("Broadcast %s.\nGroups: %d\nUsers: %d\nFailed: %d\nProcessed: %d/%d", status, count, ucount, failed, count+ucount+failed, len(targets))
 		failedStr := failedBuilder.String()
+		if _, err := sentMsg.EditText(c, text, nil); err != nil {
+			c.Logger.Warn("Could not update broadcast status", "error", err)
+		}
 
 		if failedStr != "" {
 			errFile := filepath.Join(
@@ -193,23 +235,21 @@ Examples:
 				fmt.Sprintf("errors_%d.txt", time.Now().UnixNano()),
 			)
 
-			if err := os.WriteFile(errFile, []byte(failedStr), 0644); err == nil {
+			if err := os.WriteFile(errFile, []byte(failedStr), 0600); err == nil {
 				defer os.Remove(errFile)
 
 				_, errSendDoc := m.ReplyDocument(
 					c,
 					td.InputFileLocal{Path: errFile},
-					&td.SendDocumentOpts{Caption: text},
+					&td.SendDocumentOpts{Caption: "Broadcast delivery errors"},
 				)
 
 				if errSendDoc != nil {
-					_, _ = sentMsg.EditText(c, text, nil)
+					c.Logger.Warn("Could not send broadcast error report", "error", errSendDoc)
 				}
 			} else {
-				_, _ = sentMsg.EditText(c, text, nil)
+				c.Logger.Warn("Could not write broadcast error report", "error", err)
 			}
-		} else {
-			_, _ = sentMsg.EditText(c, text, nil)
 		}
 	}()
 
