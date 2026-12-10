@@ -22,33 +22,48 @@ import (
 
 var log = logger.New()
 
-func handleNewChat(c *gotdbot.Client, update *gotdbot.UpdateNewChat) error {
-	chat := update.Chat
-	if chat == nil {
-		return nil
-	}
-
-	switch chat.Type.(type) {
-	case *gotdbot.ChatTypeSupergroup:
-		if err := db.Instance.AddChat(chat.Id); err != nil {
-			c.Logger.Warnf("Failed to add chat to database: chat_id=%d error=%v", chat.Id, err)
-		}
-	case *gotdbot.ChatTypePrivate:
-		if err := db.Instance.AddUser(chat.Id); err != nil {
-			c.Logger.Warnf("Failed to add user to database: user_id=%d error=%v", chat.Id, err)
-		}
-	}
-
-	return nil
-}
-
 func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember) error {
 	chatID := update.ChatId
-	if chatID > 0 {
+	if chatID >= 0 {
 		return gotdbot.EndGroups
 	}
 
 	userID := SenderID(update.NewChatMember.MemberId)
+	oldStatus := update.OldChatMember.Status
+	newStatus := update.NewChatMember.Status
+	if isAdmin(oldStatus) || isAdmin(newStatus) {
+		cache.UpdateAdminCache(chatID, update.NewChatMember)
+	}
+	if userID == client.Me().Id {
+		if isInactiveBotStatus(newStatus) {
+			if err := db.Instance.RemoveChat(chatID); err != nil {
+				client.Logger.Error("Failed to remove departed bot chat from DB", "chat_id", chatID, "error", err)
+			}
+			cache.ChatCache.ClearChat(chatID)
+			calls.Calls.UpdateMembership(chatID, userID, newStatus)
+			if err := calls.Calls.Stop(chatID, true); err != nil {
+				client.Logger.Error("Failed to stop VC after bot removal", "chat_id", chatID, "error", err)
+			}
+			return gotdbot.EndGroups
+		}
+		if isActiveBotStatus(newStatus) && !isActiveBotStatus(oldStatus) {
+			if err := db.Instance.AddChat(chatID); err != nil {
+				client.Logger.Error("Failed to add joined bot chat to DB", "chat_id", chatID, "error", err)
+			} else {
+				sendJoinLog(client, chatID, nil)
+			}
+		}
+		calls.Calls.UpdateMembership(chatID, userID, newStatus)
+		if admin, ok := newStatus.(*gotdbot.ChatMemberStatusAdministrator); !ok || admin.Rights == nil || !admin.Rights.CanDeleteMessages {
+			if db.Instance.GetCmdDelete(chatID) {
+				if err := db.Instance.SetCmdDelete(chatID, false); err != nil {
+					client.Logger.Warn("Failed to disable cmd_delete after bot permission change", "chat_id", chatID, "error", err)
+				}
+			}
+		}
+		return gotdbot.EndGroups
+	}
+
 	assistant, _, err := calls.Calls.GetAccount(chatID)
 	if err != nil {
 		client.Logger.Error("Failed to get assistant for chat", "chat_id", chatID, "error", err)
@@ -56,7 +71,7 @@ func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember)
 	}
 
 	assistantID := assistant.App.Me().ID
-	if userID != client.Me().Id && userID != assistantID {
+	if userID != assistantID {
 		return gotdbot.EndGroups
 	}
 
@@ -67,29 +82,6 @@ func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember)
 
 	if chat.Usernames != nil && chat.Usernames.EditableUsername != "" {
 		calls.Calls.UpdateInviteLink(chatID, "https://t.me/"+chat.Usernames.EditableUsername)
-	}
-
-	go storeChatToDB(chatID)
-
-	oldStatus := update.OldChatMember.Status
-	newStatus := update.NewChatMember.Status
-
-	if isAdmin(oldStatus) || isAdmin(newStatus) {
-		cache.UpdateAdminCache(chatID, update.NewChatMember)
-	}
-
-	if userID == client.Me().Id {
-		hasDeleteRights := false
-		if s, ok := newStatus.(*gotdbot.ChatMemberStatusAdministrator); ok {
-			if s.Rights != nil && s.Rights.CanDeleteMessages {
-				hasDeleteRights = true
-			}
-		}
-
-		if !hasDeleteRights && db.Instance.GetCmdDelete(chatID) {
-			_ = db.Instance.SetCmdDelete(chatID, false)
-			client.Logger.Info("Bot lost delete message rights; disabled cmd_delete", "chat_id", chatID)
-		}
 	}
 
 	client.Logger.Debug("Member status changed",
@@ -188,11 +180,6 @@ func onRestriction(client *gotdbot.Client, chatID, userID, assistantID, actorID 
 
 func onJoin(client *gotdbot.Client, chatID, userID, assistantID int64, chat *gotdbot.Supergroup) error {
 	client.Logger.Info("User joined chat", "user_id", userID, "chat_id", chatID)
-	if userID == client.Me().Id {
-		client.Logger.Info("Bot joined chat", "chat_id", chatID)
-		sendJoinLog(client, chatID, chat)
-	}
-
 	calls.Calls.UpdateMembership(chatID, userID, &gotdbot.ChatMemberStatusMember{})
 	return nil
 }
@@ -204,12 +191,6 @@ func onLeave(client *gotdbot.Client, chatID, userID, assistantID int64) error {
 	}
 
 	calls.Calls.UpdateMembership(chatID, userID, &gotdbot.ChatMemberStatusLeft{})
-	if userID == client.Me().Id {
-		if err := calls.Calls.Stop(chatID, false); err != nil {
-			client.Logger.Error("Failed to stop VC after leave", "error", err)
-		}
-	}
-
 	return nil
 }
 
@@ -229,12 +210,6 @@ func onBan(client *gotdbot.Client, chatID, userID, assistantID, actorID int64) e
 		}); err != nil {
 			client.Logger.Warnf("send assistant ban notice in chat %d: %v", chatID, err)
 			return err
-		}
-	}
-
-	if userID == client.Me().Id {
-		if err := calls.Calls.Stop(chatID, true); err != nil {
-			client.Logger.Error("Failed to stop VC after ban", "error", err)
 		}
 	}
 
@@ -295,21 +270,31 @@ func sendJoinLog(client *gotdbot.Client, chatID int64, _ *gotdbot.Supergroup) {
 	}
 }
 
-func storeChatToDB(chatID int64) {
-	log.Debug("storing chat reference", "chat_id", chatID)
-	switch {
-	case chatID > 0:
-		if err := db.Instance.AddUser(chatID); err != nil {
-			log.Errorf("store user reference %d: %v", chatID, err)
-		}
+func storeUserToDB(userID int64) {
+	if err := db.Instance.AddUser(userID); err != nil {
+		log.Errorf("store user reference %d: %v", userID, err)
+	}
+}
 
-	case chatID < 0:
-		if err := db.Instance.AddChat(chatID); err != nil {
-			log.Errorf("store chat reference %d: %v", chatID, err)
-		}
-
+func isActiveBotStatus(status gotdbot.ChatMemberStatus) bool {
+	switch s := status.(type) {
+	case *gotdbot.ChatMemberStatusCreator, *gotdbot.ChatMemberStatusAdministrator, *gotdbot.ChatMemberStatusMember:
+		return true
+	case *gotdbot.ChatMemberStatusRestricted:
+		return s.IsMember
 	default:
-		log.Warnf("invalid chat ID %d", chatID)
+		return false
+	}
+}
+
+func isInactiveBotStatus(status gotdbot.ChatMemberStatus) bool {
+	switch s := status.(type) {
+	case *gotdbot.ChatMemberStatusLeft, *gotdbot.ChatMemberStatusBanned:
+		return true
+	case *gotdbot.ChatMemberStatusRestricted:
+		return !s.IsMember
+	default:
+		return false
 	}
 }
 

@@ -43,7 +43,9 @@ func handleVoiceChatMessage(c *td.Client, update *td.UpdateNewMessage) error {
 		return nil
 	}
 
-	go storeChatToDB(chatID)
+	if chatID > 0 {
+		go storeUserToDB(chatID)
+	}
 
 	if m.Content == nil {
 		return nil

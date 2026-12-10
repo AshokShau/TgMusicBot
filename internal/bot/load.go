@@ -84,9 +84,9 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 		return settingsCallbackHandler(client, cb, cancelCleanup)
 	}, callbackquery.Prefix("settings_"))
 	c.OnUpdateNewCallbackQuery(autoplayCallbackHandler, callbackquery.Equal("autoplay_toggle"))
+	c.OnUpdateNewCallbackQuery(broadcastCleanupHandler, callbackquery.Prefix(broadcastCleanupPrefix))
 
 	c.OnUpdateChatMember(handleParticipant, nil)
-	c.OnUpdateNewChat(handleNewChat, nil)
 	c.OnUpdateNewMessage(handleVoiceChatMessage, nil)
 
 	c.Logger.Debug("Handlers loaded successfully")

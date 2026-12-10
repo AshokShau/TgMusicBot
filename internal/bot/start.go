@@ -48,7 +48,9 @@ func pingHandler(c *td.Client, m *td.Message) error {
 
 func startHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
-	go storeChatToDB(chatID)
+	if m.IsPrivate() {
+		go storeUserToDB(chatID)
+	}
 
 	deleteCmd(c, m)
 

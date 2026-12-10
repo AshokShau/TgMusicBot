@@ -60,6 +60,22 @@ func (db *Database) RemoveUser(userID int64) error {
 	return nil
 }
 
+// RemoveUsers removes failed broadcast users in one database request.
+func (db *Database) RemoveUsers(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	ctx, cancel := db.ctx()
+	defer cancel()
+	if _, err := db.userDB.DeleteMany(ctx, bson.M{"_id": bson.M{"$in": ids}}); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		db.userCache.Delete(toKey(id))
+	}
+	return nil
+}
+
 // IsUserExist checks if a user exists in the database.
 func (db *Database) IsUserExist(userID int64) (bool, error) {
 	key := toKey(userID)

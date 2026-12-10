@@ -85,6 +85,33 @@ func (db *Database) AddChat(chatID int64) error {
 	return err
 }
 
+// RemoveChat removes a chat from the broadcast list and invalidates its cache entry.
+func (db *Database) RemoveChat(chatID int64) error {
+	ctx, cancel := db.ctx()
+	defer cancel()
+	if _, err := db.chatDB.DeleteOne(ctx, bson.M{"_id": chatID}); err != nil {
+		return err
+	}
+	db.chatCache.Delete(toKey(chatID))
+	return nil
+}
+
+// RemoveChats removes failed broadcast groups in one database request.
+func (db *Database) RemoveChats(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	ctx, cancel := db.ctx()
+	defer cancel()
+	if _, err := db.chatDB.DeleteMany(ctx, bson.M{"_id": bson.M{"$in": ids}}); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		db.chatCache.Delete(toKey(id))
+	}
+	return nil
+}
+
 func (db *Database) GetPlayType(chatID int64) int {
 	chat, _ := db.getChat(chatID)
 	if chat == nil {
