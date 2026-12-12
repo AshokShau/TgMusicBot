@@ -7,7 +7,6 @@ import "unsafe"
 
 type MediaDescription struct {
 	Microphone *AudioDescription
-	Speaker    *AudioDescription
 	Camera     *VideoDescription
 	Screen     *VideoDescription
 }
@@ -17,9 +16,6 @@ func (ctx *MediaDescription) ParseToC() (C.ntg_media_description, func()) {
 	var cleanups []func()
 	if ctx.Microphone != nil {
 		x.microphone, cleanups = copyAudioDescription(ctx.Microphone, cleanups)
-	}
-	if ctx.Speaker != nil {
-		x.speaker, cleanups = copyAudioDescription(ctx.Speaker, cleanups)
 	}
 	if ctx.Camera != nil {
 		x.camera, cleanups = copyVideoDescription(ctx.Camera, cleanups)

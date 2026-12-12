@@ -30,7 +30,7 @@ func (c *TelegramCalls) startCallStream(ctx context.Context, acc *AssistantAccou
 	}
 
 	if _, ok := calls[chatId]; ok {
-		return acc.binding.SetStreamSources(chatId, ntgcalls.CaptureStream, mediaDesc)
+		return acc.binding.SetStreamSources(chatId, mediaDesc)
 	}
 
 	if err = c.connectCall(ctx, acc, chatId, mediaDesc, ""); err != nil {
@@ -90,7 +90,7 @@ func (c *TelegramCalls) connectCall(ctx context.Context, acc *AssistantAccount, 
 			}
 		}
 
-		if err = acc.binding.SetStreamSources(chatId, ntgcalls.CaptureStream, mediaDesc); err != nil {
+		if err = acc.binding.SetStreamSources(chatId, mediaDesc); err != nil {
 			_ = acc.binding.Stop(chatId)
 			return err
 		}

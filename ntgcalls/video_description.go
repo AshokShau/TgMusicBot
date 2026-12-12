@@ -10,7 +10,6 @@ type VideoDescription struct {
 	Input         string
 	Width, Height int16
 	Fps           uint8
-	KeepOpen      bool
 	Format        *MediaFormat
 }
 
@@ -21,7 +20,6 @@ func (ctx *VideoDescription) ParseToC() (C.ntg_video_description, func()) {
 	x.width = C.int16_t(ctx.Width)
 	x.height = C.int16_t(ctx.Height)
 	x.fps = C.uint8_t(ctx.Fps)
-	x.keep_open = C.bool(ctx.KeepOpen)
 	if ctx.Format != nil {
 		x.format = (*C.ntg_format)(C.malloc(C.size_t(unsafe.Sizeof(C.ntg_format(0)))))
 		*x.format = ctx.Format.ParseToC()

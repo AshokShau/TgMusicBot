@@ -6,17 +6,8 @@ package ntgcalls
 extern void handleStreamEnd(ntg_instance* handle, int64_t chatID, ntg_stream_type streamType, ntg_stream_device streamDevice, void* userData);
 extern void handleUpgrade(ntg_instance* handle, int64_t chatID, ntg_media_state state, void* userData);
 extern void handleConnectionChange(ntg_instance* handle, int64_t chatID, ntg_connection_info info, void* userData);
-extern void handleSignal(ntg_instance* handle, int64_t chatID, uint8_t* data, size_t size, void* userData);
-extern void handleFrames(ntg_instance* handle, int64_t chatID, ntg_stream_mode streamMode, ntg_stream_device streamDevice, ntg_frame* frames, size_t size, void* userData);
-extern void handleRemoteSourceChange(ntg_instance* handle, int64_t chatID, ntg_remote_source remoteSource, void* userData);
 extern void handleRequestBroadcastTimestamp(ntg_instance* handle, int64_t chatID, void* userData);
 extern void handleRequestBroadcastPart(ntg_instance* handle, int64_t chatID, ntg_segment_part_request request, void* userData);
-extern void handleUpdateEmojis(ntg_instance* handle, int64_t chatID, char* emojis, void* userData);
-extern void handleRequestParticipants(ntg_instance* handle, int64_t chatID, ntg_participants_request request, void* userData);
-extern void handleOutboundBlock(ntg_instance* handle, int64_t chatID, uint8_t* block, size_t size, void* userData);
-extern void handleSubchainRequest(ntg_instance* handle, int64_t chatID, ntg_subchain_request request, void* userData);
-extern void handleE2EFailure(ntg_instance* handle, int64_t chatID, void* userData);
-extern void handleE2EParticipants(ntg_instance* handle, int64_t chatID, int64_t* participants, size_t size, void* userData);
 extern void handleLogs(ntg_log_message message, void* userData);
 */
 import "C"
@@ -41,18 +32,9 @@ func NTgCalls() *Client {
 	registerClient(instance)
 	C.ntg_on_stream_end_callback(instance.handle, (C.ntg_stream_end_callback_cb)(unsafe.Pointer(C.handleStreamEnd)), nil)
 	C.ntg_on_upgrade_callback(instance.handle, (C.ntg_upgrade_callback_cb)(unsafe.Pointer(C.handleUpgrade)), nil)
-	C.ntg_on_signaling_data_callback(instance.handle, (C.ntg_signaling_data_callback_cb)(unsafe.Pointer(C.handleSignal)), nil)
 	C.ntg_on_connection_change_callback(instance.handle, (C.ntg_connection_change_callback_cb)(unsafe.Pointer(C.handleConnectionChange)), nil)
-	C.ntg_on_frames_callback(instance.handle, (C.ntg_frames_callback_cb)(unsafe.Pointer(C.handleFrames)), nil)
-	C.ntg_on_remote_source_change_callback(instance.handle, (C.ntg_remote_source_change_callback_cb)(unsafe.Pointer(C.handleRemoteSourceChange)), nil)
 	C.ntg_on_request_broadcast_timestamp_callback(instance.handle, (C.ntg_request_broadcast_timestamp_callback_cb)(unsafe.Pointer(C.handleRequestBroadcastTimestamp)), nil)
 	C.ntg_on_request_broadcast_part_callback(instance.handle, (C.ntg_request_broadcast_part_callback_cb)(unsafe.Pointer(C.handleRequestBroadcastPart)), nil)
-	C.ntg_on_update_emojis_callback(instance.handle, (C.ntg_update_emojis_callback_cb)(unsafe.Pointer(C.handleUpdateEmojis)), nil)
-	C.ntg_on_request_participants_callback(instance.handle, (C.ntg_request_participants_callback_cb)(unsafe.Pointer(C.handleRequestParticipants)), nil)
-	C.ntg_on_outbound_block_callback(instance.handle, (C.ntg_outbound_block_callback_cb)(unsafe.Pointer(C.handleOutboundBlock)), nil)
-	C.ntg_on_subchain_request_callback(instance.handle, (C.ntg_subchain_request_callback_cb)(unsafe.Pointer(C.handleSubchainRequest)), nil)
-	C.ntg_on_e2e_failure_callback(instance.handle, (C.ntg_e2e_failure_callback_cb)(unsafe.Pointer(C.handleE2EFailure)), nil)
-	C.ntg_on_e2e_participants_callback(instance.handle, (C.ntg_e2e_participants_callback_cb)(unsafe.Pointer(C.handleE2EParticipants)), nil)
 	return instance
 }
 
@@ -114,18 +96,6 @@ func handleUpgrade(handle *C.ntg_instance, chatID C.int64_t, state C.ntg_media_s
 	}
 }
 
-//export handleSignal
-func handleSignal(handle *C.ntg_instance, chatID C.int64_t, data *C.uint8_t, size C.size_t, _ unsafe.Pointer) {
-	self := lookupClient(handle)
-	if self == nil {
-		return
-	}
-	goData := C.GoBytes(unsafe.Pointer(data), C.int(size))
-	for _, callback := range self.copySignalCallbacks() {
-		go callback(int64(chatID), goData)
-	}
-}
-
 //export handleConnectionChange
 func handleConnectionChange(handle *C.ntg_instance, chatID C.int64_t, info C.ntg_connection_info, _ unsafe.Pointer) {
 	self := lookupClient(handle)
@@ -135,62 +105,8 @@ func handleConnectionChange(handle *C.ntg_instance, chatID C.int64_t, info C.ntg
 	goState := NetworkInfo{
 		State: parseConnectionState(info.state),
 	}
-	switch info.kind {
-	case C.NTG_CONNECTION_KIND_NORMAL:
-		goState.Kind = NormalConnection
-	case C.NTG_CONNECTION_KIND_PRESENTATION:
-		goState.Kind = PresentationConnection
-	}
 	for _, callback := range self.copyConnectionChangeCallbacks() {
 		go callback(int64(chatID), goState)
-	}
-}
-
-//export handleFrames
-func handleFrames(handle *C.ntg_instance, chatID C.int64_t, streamMode C.ntg_stream_mode, streamDevice C.ntg_stream_device, frames *C.ntg_frame, size C.size_t, _ unsafe.Pointer) {
-	self := lookupClient(handle)
-	if self == nil {
-		return
-	}
-	goStreamMode := PlaybackStream
-	if streamMode == C.NTG_STREAM_MODE_CAPTURE {
-		goStreamMode = CaptureStream
-	}
-	goFrames := make([]Frame, size)
-	for i := 0; i < int(size); i++ {
-		rawFrame := *(*C.ntg_frame)(unsafe.Pointer(uintptr(unsafe.Pointer(frames)) + uintptr(i)*unsafe.Sizeof(*frames)))
-		goFrames[i] = Frame{
-			Ssrc: uint32(rawFrame.ssrc),
-			Data: C.GoBytes(unsafe.Pointer(rawFrame.data), C.int(rawFrame.data_len)),
-			FrameData: FrameData{
-				AbsoluteCaptureTimestampMs: int64(rawFrame.frame_data.absolute_capture_timestamp_ms),
-				Width:                      uint16(rawFrame.frame_data.width),
-				Height:                     uint16(rawFrame.frame_data.height),
-				Rotation:                   uint16(rawFrame.frame_data.rotation),
-				Codec:                      parseCodec(rawFrame.frame_data.codec),
-				Keyframe:                   bool(rawFrame.frame_data.keyframe),
-			},
-		}
-	}
-	goDevice := parseStreamDevice(streamDevice)
-	for _, callback := range self.copyFrameCallbacks() {
-		go callback(int64(chatID), goStreamMode, goDevice, goFrames)
-	}
-}
-
-//export handleRemoteSourceChange
-func handleRemoteSourceChange(handle *C.ntg_instance, chatID C.int64_t, remoteSource C.ntg_remote_source, _ unsafe.Pointer) {
-	self := lookupClient(handle)
-	if self == nil {
-		return
-	}
-	goRemoteSource := RemoteSource{
-		Ssrc:   uint32(remoteSource.ssrc),
-		State:  parseStreamStatus(remoteSource.state),
-		Device: parseStreamDevice(remoteSource.device),
-	}
-	for _, callback := range self.copyRemoteSourceCallbacks() {
-		go callback(int64(chatID), goRemoteSource)
 	}
 }
 
@@ -236,89 +152,6 @@ func handleRequestBroadcastPart(handle *C.ntg_instance, chatID C.int64_t, reques
 	}
 }
 
-//export handleUpdateEmojis
-func handleUpdateEmojis(handle *C.ntg_instance, chatID C.int64_t, emojis *C.char, _ unsafe.Pointer) {
-	self := lookupClient(handle)
-	if self == nil {
-		return
-	}
-	goEmojis := C.GoString(emojis)
-	for _, callback := range self.copyEmojisCallbacks() {
-		go callback(int64(chatID), goEmojis)
-	}
-}
-
-//export handleRequestParticipants
-func handleRequestParticipants(handle *C.ntg_instance, chatID C.int64_t, request C.ntg_participants_request, _ unsafe.Pointer) {
-	self := lookupClient(handle)
-	if self == nil {
-		return
-	}
-	goRequest := ParticipantsRequest{
-		Ssrcs: make([]uint32, int(request.ssrcs_len)),
-	}
-	for i, ssrc := range unsafe.Slice(request.ssrcs, int(request.ssrcs_len)) {
-		goRequest.Ssrcs[i] = uint32(ssrc)
-	}
-	for _, callback := range self.copyRequestParticipantsCallbacks() {
-		go callback(int64(chatID), goRequest)
-	}
-}
-
-//export handleOutboundBlock
-func handleOutboundBlock(handle *C.ntg_instance, chatID C.int64_t, block *C.uint8_t, size C.size_t, _ unsafe.Pointer) {
-	self := lookupClient(handle)
-	if self == nil {
-		return
-	}
-	goBlock := C.GoBytes(unsafe.Pointer(block), C.int(size))
-	for _, callback := range self.copyOutboundBlockCallbacks() {
-		go callback(int64(chatID), goBlock)
-	}
-}
-
-//export handleSubchainRequest
-func handleSubchainRequest(handle *C.ntg_instance, chatID C.int64_t, request C.ntg_subchain_request, _ unsafe.Pointer) {
-	self := lookupClient(handle)
-	if self == nil {
-		return
-	}
-	goRequest := SubchainRequest{
-		Subchain: int32(request.subchain),
-		Height:   int32(request.height),
-		Limit:    int32(request.limit),
-	}
-	for _, callback := range self.copySubchainRequestCallbacks() {
-		go callback(int64(chatID), goRequest)
-	}
-}
-
-//export handleE2EFailure
-func handleE2EFailure(handle *C.ntg_instance, chatID C.int64_t, _ unsafe.Pointer) {
-	self := lookupClient(handle)
-	if self == nil {
-		return
-	}
-	for _, callback := range self.copyE2EFailureCallbacks() {
-		go callback(int64(chatID))
-	}
-}
-
-//export handleE2EParticipants
-func handleE2EParticipants(handle *C.ntg_instance, chatID C.int64_t, participants *C.int64_t, size C.size_t, _ unsafe.Pointer) {
-	self := lookupClient(handle)
-	if self == nil {
-		return
-	}
-	goParticipants := make([]int64, int(size))
-	for i, participant := range unsafe.Slice(participants, int(size)) {
-		goParticipants[i] = int64(participant)
-	}
-	for _, callback := range self.copyE2EParticipantsCallbacks() {
-		go callback(int64(chatID), goParticipants)
-	}
-}
-
 func (ctx *Client) GetState(chatId int64) (MediaState, error) {
 	var buffer C.ntg_media_state
 	if err := parseResult(C.ntg_get_state(ctx.handle, C.int64_t(chatId), &buffer)); err != nil {
@@ -345,72 +178,6 @@ func (ctx *Client) GetConnectionMode(chatId int64) (ConnectionMode, error) {
 	}
 }
 
-func (ctx *Client) GetEmojisFingerprint(chatId int64) (string, error) {
-	var buffer *C.char
-	if err := parseResult(C.ntg_get_emojis_fingerprint(ctx.handle, C.int64_t(chatId), &buffer)); err != nil {
-		return "", err
-	}
-	defer C.ntg_string_free(buffer)
-	return C.GoString(buffer), nil
-}
-
-func (ctx *Client) GetE2EParticipants(chatId int64) ([]int64, error) {
-	var buffer *C.int64_t
-	var size C.size_t
-	if err := parseResult(C.ntg_get_e2e_participants(ctx.handle, C.int64_t(chatId), &buffer, &size)); err != nil {
-		return nil, err
-	}
-	defer C.ntg_bytes_free(unsafe.Pointer(buffer))
-	participants := make([]int64, int(size))
-	for i, participant := range unsafe.Slice(buffer, int(size)) {
-		participants[i] = int64(participant)
-	}
-	return participants, nil
-}
-
-/*
-	func (ctx *Client) EncryptMessage(chatId int64, data []byte) ([]byte, error) {
-		dataC, dataSize := parseBytes(data)
-		defer freeBytes(dataC)
-		var buffer *C.uint8_t
-		var size C.size_t
-		if err := parseResult(C.ntg_encrypt_message(ctx.handle, C.int64_t(chatId), dataC, dataSize, &buffer, &size)); err != nil {
-			return nil, err
-		}
-		defer C.ntg_bytes_free(unsafe.Pointer(buffer))
-		return C.GoBytes(unsafe.Pointer(buffer), C.int(size)), nil
-	}
-
-	func (ctx *Client) DecryptMessage(chatId int64, userId int64, data []byte) ([]byte, error) {
-		dataC, dataSize := parseBytes(data)
-		defer freeBytes(dataC)
-		var buffer *C.uint8_t
-		var size C.size_t
-		if err := parseResult(C.ntg_decrypt_message(ctx.handle, C.int64_t(chatId), C.int64_t(userId), dataC, dataSize, &buffer, &size)); err != nil {
-			return nil, err
-		}
-		defer C.ntg_bytes_free(unsafe.Pointer(buffer))
-		return C.GoBytes(unsafe.Pointer(buffer), C.int(size)), nil
-	}
-*/
-
-func (ctx *Client) GetCallType(chatId int64) (CallType, error) {
-	var buffer C.ntg_call_type
-	if err := parseResult(C.ntg_get_call_type(ctx.handle, C.int64_t(chatId), &buffer)); err != nil {
-		return CallType(0), err
-	}
-	switch buffer {
-	case C.NTG_CALL_TYPE_GROUP:
-		return GroupCallType, nil
-	case C.NTG_CALL_TYPE_P2P:
-		return P2PCallType, nil
-	case C.NTG_CALL_TYPE_CONFERENCE:
-		return ConferenceCallType, nil
-	default:
-		return CallType(0), fmt.Errorf("unknown call type")
-	}
-}
-
 func (ctx *Client) CreateCall(chatId int64) (string, error) {
 	var buffer *C.char
 	if err := parseResult(C.ntg_create_call(ctx.handle, C.int64_t(chatId), &buffer)); err != nil {
@@ -429,152 +196,21 @@ func (ctx *Client) InitPresentation(chatId int64) (string, error) {
 	return C.GoString(buffer), nil
 }
 
-func (ctx *Client) InitConference(chatId int64, userId int64, lastBlock []byte) (ConferenceJoinParams, error) {
-	lastBlockC, lastBlockSize := parseBytes(lastBlock)
-	defer freeBytes(lastBlockC)
-	var buffer C.ntg_conference_join_params
-	if err := parseResult(C.ntg_init_conference(ctx.handle, C.int64_t(chatId), C.int64_t(userId), lastBlockC, lastBlockSize, &buffer)); err != nil {
-		return ConferenceJoinParams{}, err
-	}
-	defer C.ntg_conference_join_params_free(&buffer)
-	return ConferenceJoinParams{
-		Payload:   C.GoString(buffer.payload),
-		PublicKey: C.GoBytes(unsafe.Pointer(buffer.public_key), C.int(buffer.public_key_len)),
-		Block:     C.GoBytes(unsafe.Pointer(buffer.block), C.int(buffer.block_len)),
-	}, nil
-}
-
-func (ctx *Client) Rejoin(chatId int64) (string, error) {
-	var buffer *C.char
-	if err := parseResult(C.ntg_rejoin(ctx.handle, C.int64_t(chatId), &buffer)); err != nil {
-		return "", err
-	}
-	defer C.ntg_string_free(buffer)
-	return C.GoString(buffer), nil
-}
-
-func (ctx *Client) RejoinConference(chatId int64, lastBlock []byte) (ConferenceJoinParams, error) {
-	lastBlockC, lastBlockSize := parseBytes(lastBlock)
-	defer freeBytes(lastBlockC)
-	var buffer C.ntg_conference_join_params
-	if err := parseResult(C.ntg_rejoin_conference(ctx.handle, C.int64_t(chatId), lastBlockC, lastBlockSize, &buffer)); err != nil {
-		return ConferenceJoinParams{}, err
-	}
-	defer C.ntg_conference_join_params_free(&buffer)
-	return ConferenceJoinParams{
-		Payload:   C.GoString(buffer.payload),
-		PublicKey: C.GoBytes(unsafe.Pointer(buffer.public_key), C.int(buffer.public_key_len)),
-		Block:     C.GoBytes(unsafe.Pointer(buffer.block), C.int(buffer.block_len)),
-	}, nil
-}
-
 func (ctx *Client) StopPresentation(chatId int64) error {
 	return parseResult(C.ntg_stop_presentation(ctx.handle, C.int64_t(chatId)))
 }
 
-func (ctx *Client) AddIncomingVideo(chatId, userId int64, endpoint string, ssrcGroups []SsrcGroup) (uint32, error) {
-	endpointC := C.CString(endpoint)
-	defer C.free(unsafe.Pointer(endpointC))
-	rawGroups := parseSsrcGroups(ssrcGroups)
-	defer freeSsrcGroups(rawGroups)
-	var groupsC *C.ntg_ssrc_group
-	if len(rawGroups) > 0 {
-		groupsC = &rawGroups[0]
-	}
-	var buffer C.uint32_t
-	if err := parseResult(C.ntg_add_incoming_video(ctx.handle, C.int64_t(chatId), C.int64_t(userId), endpointC, groupsC, C.size_t(len(rawGroups)), &buffer)); err != nil {
-		return 0, err
-	}
-	return uint32(buffer), nil
-}
-
-func (ctx *Client) RemoveIncomingVideo(chatId int64, endpoint string) (bool, error) {
-	endpointC := C.CString(endpoint)
-	defer C.free(unsafe.Pointer(endpointC))
-	var buffer C.bool
-	if err := parseResult(C.ntg_remove_incoming_video(ctx.handle, C.int64_t(chatId), endpointC, &buffer)); err != nil {
-		return false, err
-	}
-	return bool(buffer), nil
-}
-
-func (ctx *Client) CreateP2PCall(userId int64) error {
-	return parseResult(C.ntg_create_p2p_call(ctx.handle, C.int64_t(userId)))
-}
-
-func (ctx *Client) InitExchange(userId int64, dhConfig DhConfig, gAHash []byte) ([]byte, error) {
-	dhConfigC, freeDhConfig := dhConfig.ParseToC()
-	defer freeDhConfig()
-	gAHashC, gAHashSize := parseBytes(gAHash)
-	defer freeBytes(gAHashC)
-	var buffer *C.uint8_t
-	var size C.size_t
-	if err := parseResult(C.ntg_init_exchange(ctx.handle, C.int64_t(userId), dhConfigC, gAHashC, gAHashSize, &buffer, &size)); err != nil {
-		return nil, err
-	}
-	defer C.ntg_bytes_free(unsafe.Pointer(buffer))
-	return C.GoBytes(unsafe.Pointer(buffer), C.int(size)), nil
-}
-
-func (ctx *Client) ExchangeKeys(userId int64, gAB []byte, fingerprint int64) (AuthParams, error) {
-	gABC, gABSize := parseBytes(gAB)
-	defer freeBytes(gABC)
-	var buffer C.ntg_auth_params
-	if err := parseResult(C.ntg_exchange_keys(ctx.handle, C.int64_t(userId), gABC, gABSize, C.int64_t(fingerprint), &buffer)); err != nil {
-		return AuthParams{}, err
-	}
-	defer C.ntg_auth_params_free(&buffer)
-	return AuthParams{
-		GAOrB:          C.GoBytes(unsafe.Pointer(buffer.g_a_or_b), C.int(buffer.g_a_or_b_len)),
-		KeyFingerprint: int64(buffer.key_fingerprint),
-	}, nil
-}
-
-func (ctx *Client) SkipExchange(userId int64, encryptionKey []byte, isOutgoing bool) error {
-	encryptionKeyC, encryptionKeySize := parseBytes(encryptionKey)
-	defer freeBytes(encryptionKeyC)
-	return parseResult(C.ntg_skip_exchange(ctx.handle, C.int64_t(userId), encryptionKeyC, encryptionKeySize, C.bool(isOutgoing)))
-}
-
-func (ctx *Client) ConnectP2P(userId int64, rtcServers []RTCServer, versions []string, p2pAllowed bool, customParameters string) error {
-	rawServers := parseRtcServers(rtcServers)
-	defer freeRtcServers(rawServers)
-	var serversC *C.ntg_rtc_server
-	if len(rawServers) > 0 {
-		serversC = &rawServers[0]
-	}
-	rawVersions, versionsC, versionsSize := parseStringVectorC(versions)
-	defer freeStringVectorC(rawVersions)
-	var customParametersC *C.char
-	if len(customParameters) > 0 {
-		customParametersC = C.CString(customParameters)
-		defer C.free(unsafe.Pointer(customParametersC))
-	}
-	return parseResult(C.ntg_connect_p2p(ctx.handle, C.int64_t(userId), serversC, C.size_t(len(rawServers)), versionsC, versionsSize, C.bool(p2pAllowed), customParametersC))
-}
-
-func (ctx *Client) SendSignalingData(chatId int64, data []byte) error {
-	dataC, dataSize := parseBytes(data)
-	defer freeBytes(dataC)
-	return parseResult(C.ntg_send_signaling_data(ctx.handle, C.int64_t(chatId), dataC, dataSize))
-}
-
-func GetMediaInfo(path string, mode StreamMode) (MediaInfo, error) {
+func GetMediaInfo(path string) (MediaInfo, error) {
 	pathC := C.CString(path)
 	defer C.free(unsafe.Pointer(pathC))
 	var buffer C.ntg_media_info
-	if err := parseResult(C.ntg_get_media_info(pathC, mode.ParseToC(), &buffer)); err != nil {
+	if err := parseResult(C.ntg_get_media_info(pathC, C.NTG_STREAM_MODE_CAPTURE, &buffer)); err != nil {
 		return MediaInfo{}, err
 	}
 	defer C.ntg_media_info_free(&buffer)
-	info := MediaInfo{
-		Container:  C.GoString(buffer.container),
-		DurationMs: int64(buffer.duration_ms),
-	}
+	info := MediaInfo{}
 	if buffer.audio != nil {
 		info.Audio = &AudioInfo{
-			Codec:       C.GoString(buffer.audio.codec),
-			SampleRate:  uint32(buffer.audio.sample_rate),
 			Channels:    uint8(buffer.audio.channels),
 			Supported:   bool(buffer.audio.supported),
 			Passthrough: bool(buffer.audio.passthrough),
@@ -582,32 +218,12 @@ func GetMediaInfo(path string, mode StreamMode) (MediaInfo, error) {
 	}
 	if buffer.video != nil {
 		info.Video = &VideoInfo{
-			Codec:       C.GoString(buffer.video.codec),
-			Width:       uint16(buffer.video.width),
-			Height:      uint16(buffer.video.height),
-			FrameRate:   float64(buffer.video.frame_rate),
-			BFrames:     bool(buffer.video.b_frames),
-			Supported:   bool(buffer.video.supported),
-			Passthrough: bool(buffer.video.passthrough),
+			Width:     uint16(buffer.video.width),
+			Height:    uint16(buffer.video.height),
+			Supported: bool(buffer.video.supported),
 		}
 	}
 	return info, nil
-}
-
-//goland:noinspection GoUnusedExportedFunction
-func GetProtocol() (Protocol, error) {
-	var buffer C.ntg_protocol
-	if err := parseResult(C.ntg_get_protocol(&buffer)); err != nil {
-		return Protocol{}, err
-	}
-	defer C.ntg_protocol_free(&buffer)
-	return Protocol{
-		MinLayer:     int32(buffer.min_layer),
-		MaxLayer:     int32(buffer.max_layer),
-		UdpP2P:       bool(buffer.udp_p2p),
-		UdpReflector: bool(buffer.udp_reflector),
-		Versions:     parseStringVector(buffer.library_versions, buffer.library_versions_len),
-	}, nil
 }
 
 func (ctx *Client) Connect(chatId int64, params string, isPresentation bool) error {
@@ -616,16 +232,10 @@ func (ctx *Client) Connect(chatId int64, params string, isPresentation bool) err
 	return parseResult(C.ntg_connect(ctx.handle, C.int64_t(chatId), paramsC, C.bool(isPresentation)))
 }
 
-func (ctx *Client) SetStreamSources(chatId int64, streamMode StreamMode, desc MediaDescription) error {
+func (ctx *Client) SetStreamSources(chatId int64, desc MediaDescription) error {
 	descC, freeDesc := desc.ParseToC()
 	defer freeDesc()
-	return parseResult(C.ntg_set_stream_sources(ctx.handle, C.int64_t(chatId), streamMode.ParseToC(), descC))
-}
-
-func (ctx *Client) SendExternalFrame(chatId int64, streamDevice StreamDevice, data []byte, frameData FrameData) error {
-	dataC, dataSize := parseBytes(data)
-	defer freeBytes(dataC)
-	return parseResult(C.ntg_send_external_frame(ctx.handle, C.int64_t(chatId), streamDevice.ParseToC(), dataC, dataSize, frameData.ParseToC()))
+	return parseResult(C.ntg_set_stream_sources(ctx.handle, C.int64_t(chatId), C.NTG_STREAM_MODE_CAPTURE, descC))
 }
 
 func (ctx *Client) SendBroadcastTimestamp(chatId int64, timestamp int64) error {
@@ -636,43 +246,6 @@ func (ctx *Client) SendBroadcastPart(chatId int64, segmentID int64, partID int32
 	dataC, dataSize := parseBytes(data)
 	defer freeBytes(dataC)
 	return parseResult(C.ntg_send_broadcast_part(ctx.handle, C.int64_t(chatId), C.int64_t(segmentID), C.int32_t(partID), status.ParseToC(), C.bool(qualityUpdate), dataC, dataSize))
-}
-
-func (ctx *Client) UpdateAudioSsrcMappings(chatId int64, mappings []SsrcMapping) error {
-	rawMappings := parseSsrcMappings(mappings)
-	var mappingsC *C.ntg_ssrc_mapping
-	if len(rawMappings) > 0 {
-		mappingsC = &rawMappings[0]
-	}
-	return parseResult(C.ntg_update_audio_ssrc_mappings(ctx.handle, C.int64_t(chatId), mappingsC, C.size_t(len(rawMappings))))
-}
-
-func (ctx *Client) ApplyBlocks(chatId int64, subchain int32, nextOffset int32, blocks [][]byte, fromShortPoll bool) error {
-	rawBlocks := parseBlocks(blocks)
-	defer freeBlocks(rawBlocks)
-	var blocksC *C.ntg_bytes
-	if len(rawBlocks) > 0 {
-		blocksC = &rawBlocks[0]
-	}
-	return parseResult(C.ntg_apply_blocks(ctx.handle, C.int64_t(chatId), C.int32_t(subchain), C.int32_t(nextOffset), blocksC, C.size_t(len(rawBlocks)), C.bool(fromShortPoll)))
-}
-
-func (ctx *Client) FinishSubchainRequest(chatId int64, subchain int32) error {
-	return parseResult(C.ntg_finish_subchain_request(ctx.handle, C.int64_t(chatId), C.int32_t(subchain)))
-}
-
-func (ctx *Client) CreateRemoveBlock(chatId int64, userIDs []int64) ([]byte, error) {
-	var userIDsC *C.int64_t
-	if len(userIDs) > 0 {
-		userIDsC = (*C.int64_t)(unsafe.Pointer(&userIDs[0]))
-	}
-	var buffer *C.uint8_t
-	var size C.size_t
-	if err := parseResult(C.ntg_create_remove_block(ctx.handle, C.int64_t(chatId), userIDsC, C.size_t(len(userIDs)), &buffer, &size)); err != nil {
-		return nil, err
-	}
-	defer C.ntg_bytes_free(unsafe.Pointer(buffer))
-	return C.GoBytes(unsafe.Pointer(buffer), C.int(size)), nil
 }
 
 func (ctx *Client) Pause(chatId int64) (bool, error) {
@@ -711,50 +284,12 @@ func (ctx *Client) Stop(chatId int64) error {
 	return parseResult(C.ntg_stop(ctx.handle, C.int64_t(chatId)))
 }
 
-func (ctx *Client) Time(chatId int64, streamMode StreamMode) (uint64, error) {
+func (ctx *Client) Time(chatId int64) (uint64, error) {
 	var buffer C.uint64_t
-	if err := parseResult(C.ntg_time(ctx.handle, C.int64_t(chatId), streamMode.ParseToC(), &buffer)); err != nil {
+	if err := parseResult(C.ntg_time(ctx.handle, C.int64_t(chatId), C.NTG_STREAM_MODE_CAPTURE, &buffer)); err != nil {
 		return 0, err
 	}
 	return uint64(buffer), nil
-}
-
-//goland:noinspection GoUnusedExportedFunction
-func GetMediaDevices() (MediaDevices, error) {
-	var buffer C.ntg_media_devices
-	if err := parseResult(C.ntg_get_media_devices(&buffer)); err != nil {
-		return MediaDevices{}, err
-	}
-	defer C.ntg_media_devices_free(&buffer)
-	return MediaDevices{
-		Microphone: parseDeviceInfoVector(buffer.microphone, buffer.microphone_len),
-		Speaker:    parseDeviceInfoVector(buffer.speaker, buffer.speaker_len),
-		Camera:     parseDeviceInfoVector(buffer.camera, buffer.camera_len),
-		Screen:     parseDeviceInfoVector(buffer.screen, buffer.screen_len),
-	}, nil
-}
-
-func (ctx *Client) CpuUsage() (float64, error) {
-	var buffer C.double
-	if err := parseResult(C.ntg_cpu_usage(ctx.handle, &buffer)); err != nil {
-		return 0, err
-	}
-	return float64(buffer), nil
-}
-
-//goland:noinspection GoUnusedExportedFunction
-func EnableGLibLoop(enable bool) error {
-	return parseResult(C.ntg_enable_glib_loop(C.bool(enable)))
-}
-
-//goland:noinspection GoUnusedExportedFunction
-func Ping() (string, error) {
-	var buffer *C.char
-	if err := parseResult(C.ntg_ping(&buffer)); err != nil {
-		return "", err
-	}
-	defer C.ntg_string_free(buffer)
-	return C.GoString(buffer), nil
 }
 
 func (ctx *Client) Calls() (map[int64]CallInfo, error) {

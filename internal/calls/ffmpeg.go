@@ -140,12 +140,12 @@ func getMediaDescription(filePath string, isVideo bool, chatId int64, ffmpegPara
 	// can pass through without starting FFmpeg.
 	if ffmpegParameters == "" {
 		if file, err := os.Stat(filePath); err == nil && file.Mode().IsRegular() {
-			if info, err := ntgcalls.GetMediaInfo(filePath, ntgcalls.CaptureStream); err == nil {
+			if info, err := ntgcalls.GetMediaInfo(filePath); err == nil {
 				if desc, ok := nativeMediaDescription(filePath, isVideo, info); ok {
 					return desc
 				}
 			} else {
-				logger.Debug("NTgCalls could not inspect local media", "path", filePath, "error", err)
+				logger.Warn("NTgCalls could not inspect local media", "path", filePath, "error", err)
 			}
 		}
 	}

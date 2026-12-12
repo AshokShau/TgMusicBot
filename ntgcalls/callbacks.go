@@ -18,24 +18,6 @@ func (ctx *Client) OnConnectionChange(callback ConnectionChangeCallback) {
 	ctx.connectionChangeCallbacks = append(ctx.connectionChangeCallbacks, callback)
 }
 
-func (ctx *Client) OnSignal(callback SignalCallback) {
-	ctx.mutex.Lock()
-	defer ctx.mutex.Unlock()
-	ctx.signalCallbacks = append(ctx.signalCallbacks, callback)
-}
-
-func (ctx *Client) OnFrame(callback FrameCallback) {
-	ctx.mutex.Lock()
-	defer ctx.mutex.Unlock()
-	ctx.frameCallbacks = append(ctx.frameCallbacks, callback)
-}
-
-func (ctx *Client) OnRemoteSourceChange(callback RemoteSourceCallback) {
-	ctx.mutex.Lock()
-	defer ctx.mutex.Unlock()
-	ctx.remoteSourceCallbacks = append(ctx.remoteSourceCallbacks, callback)
-}
-
 func (ctx *Client) OnRequestBroadcastTimestamp(callback BroadcastTimestampCallback) {
 	ctx.mutex.Lock()
 	defer ctx.mutex.Unlock()
@@ -46,42 +28,6 @@ func (ctx *Client) OnRequestBroadcastPart(callback BroadcastPartCallback) {
 	ctx.mutex.Lock()
 	defer ctx.mutex.Unlock()
 	ctx.broadcastPartCallbacks = append(ctx.broadcastPartCallbacks, callback)
-}
-
-func (ctx *Client) OnUpdateEmojis(callback EmojisCallback) {
-	ctx.mutex.Lock()
-	defer ctx.mutex.Unlock()
-	ctx.emojisCallbacks = append(ctx.emojisCallbacks, callback)
-}
-
-func (ctx *Client) OnRequestParticipants(callback RequestParticipantsCallback) {
-	ctx.mutex.Lock()
-	defer ctx.mutex.Unlock()
-	ctx.requestParticipantsCallbacks = append(ctx.requestParticipantsCallbacks, callback)
-}
-
-func (ctx *Client) OnOutboundBlock(callback OutboundBlockCallback) {
-	ctx.mutex.Lock()
-	defer ctx.mutex.Unlock()
-	ctx.outboundBlockCallbacks = append(ctx.outboundBlockCallbacks, callback)
-}
-
-func (ctx *Client) OnSubchainRequest(callback SubchainRequestCallback) {
-	ctx.mutex.Lock()
-	defer ctx.mutex.Unlock()
-	ctx.subchainRequestCallbacks = append(ctx.subchainRequestCallbacks, callback)
-}
-
-func (ctx *Client) OnE2EFailure(callback E2EFailureCallback) {
-	ctx.mutex.Lock()
-	defer ctx.mutex.Unlock()
-	ctx.e2eFailureCallbacks = append(ctx.e2eFailureCallbacks, callback)
-}
-
-func (ctx *Client) OnE2EParticipants(callback E2EParticipantsCallback) {
-	ctx.mutex.Lock()
-	defer ctx.mutex.Unlock()
-	ctx.e2eParticipantsCallbacks = append(ctx.e2eParticipantsCallbacks, callback)
 }
 
 func (ctx *Client) copyStreamEndCallbacks() []StreamEndCallback {
@@ -102,24 +48,6 @@ func (ctx *Client) copyConnectionChangeCallbacks() []ConnectionChangeCallback {
 	return append([]ConnectionChangeCallback(nil), ctx.connectionChangeCallbacks...)
 }
 
-func (ctx *Client) copySignalCallbacks() []SignalCallback {
-	ctx.mutex.RLock()
-	defer ctx.mutex.RUnlock()
-	return append([]SignalCallback(nil), ctx.signalCallbacks...)
-}
-
-func (ctx *Client) copyFrameCallbacks() []FrameCallback {
-	ctx.mutex.RLock()
-	defer ctx.mutex.RUnlock()
-	return append([]FrameCallback(nil), ctx.frameCallbacks...)
-}
-
-func (ctx *Client) copyRemoteSourceCallbacks() []RemoteSourceCallback {
-	ctx.mutex.RLock()
-	defer ctx.mutex.RUnlock()
-	return append([]RemoteSourceCallback(nil), ctx.remoteSourceCallbacks...)
-}
-
 func (ctx *Client) copyBroadcastTimestampCallbacks() []BroadcastTimestampCallback {
 	ctx.mutex.RLock()
 	defer ctx.mutex.RUnlock()
@@ -130,40 +58,4 @@ func (ctx *Client) copyBroadcastPartCallbacks() []BroadcastPartCallback {
 	ctx.mutex.RLock()
 	defer ctx.mutex.RUnlock()
 	return append([]BroadcastPartCallback(nil), ctx.broadcastPartCallbacks...)
-}
-
-func (ctx *Client) copyEmojisCallbacks() []EmojisCallback {
-	ctx.mutex.RLock()
-	defer ctx.mutex.RUnlock()
-	return append([]EmojisCallback(nil), ctx.emojisCallbacks...)
-}
-
-func (ctx *Client) copyRequestParticipantsCallbacks() []RequestParticipantsCallback {
-	ctx.mutex.RLock()
-	defer ctx.mutex.RUnlock()
-	return append([]RequestParticipantsCallback(nil), ctx.requestParticipantsCallbacks...)
-}
-
-func (ctx *Client) copyOutboundBlockCallbacks() []OutboundBlockCallback {
-	ctx.mutex.RLock()
-	defer ctx.mutex.RUnlock()
-	return append([]OutboundBlockCallback(nil), ctx.outboundBlockCallbacks...)
-}
-
-func (ctx *Client) copySubchainRequestCallbacks() []SubchainRequestCallback {
-	ctx.mutex.RLock()
-	defer ctx.mutex.RUnlock()
-	return append([]SubchainRequestCallback(nil), ctx.subchainRequestCallbacks...)
-}
-
-func (ctx *Client) copyE2EFailureCallbacks() []E2EFailureCallback {
-	ctx.mutex.RLock()
-	defer ctx.mutex.RUnlock()
-	return append([]E2EFailureCallback(nil), ctx.e2eFailureCallbacks...)
-}
-
-func (ctx *Client) copyE2EParticipantsCallbacks() []E2EParticipantsCallback {
-	ctx.mutex.RLock()
-	defer ctx.mutex.RUnlock()
-	return append([]E2EParticipantsCallback(nil), ctx.e2eParticipantsCallbacks...)
 }
