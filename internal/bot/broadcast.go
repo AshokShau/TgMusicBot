@@ -255,7 +255,7 @@ Examples:
 		defer broadcastState.Store(0)
 
 		var failedBuilder strings.Builder
-		count, ucount, failed := 0, 0, 0
+		count, ucount, failed, rateLimited := 0, 0, 0, 0
 		var failedGroups, failedUsers []int64
 		stopped := false
 
@@ -266,49 +266,44 @@ Examples:
 			}
 
 			var errSend error
-			if groupsMap[chatID] {
-				_, errSend = c.GetChat(chatID)
-			}
-			if broadcastState.Load() == 2 {
-				stopped = true
-				break
-			}
-			if errSend == nil {
-				floodDeadline := time.Now().Add(2 * time.Minute)
-				for {
-					if broadcastState.Load() == 2 {
-						stopped = true
-						break
-					}
-					if copyMode {
-						_, errSend = reply.Copy(c, chatID, &td.CopyMessageOpts{ReplyMarkup: reply.ReplyMarkup})
-					} else {
-						_, errSend = reply.Forward(c, chatID, &td.ForwardMessageOpts{})
-					}
-					if errSend == nil {
-						break
-					}
-					wait := getFloodWait(errSend)
-					if wait <= 0 {
-						break
-					}
-					retryAt := time.Now().Add(time.Duration(wait+1) * time.Second)
-					if retryAt.After(floodDeadline) {
-						break
-					}
-					c.Logger.Warn("Broadcast flood wait", "chat_id", chatID, "retry_after_seconds", wait)
-					for time.Now().Before(retryAt) && broadcastState.Load() != 2 {
-						pause := min(time.Until(retryAt), time.Second)
-						time.Sleep(pause)
-					}
-					if broadcastState.Load() == 2 {
-						stopped = true
-						break
-					}
+			skippedForFlood := false
+			for attempt := 0; attempt < 2; attempt++ {
+				if broadcastState.Load() == 2 {
+					stopped = true
+					break
+				}
+				if copyMode {
+					_, errSend = reply.Copy(c, chatID, &td.CopyMessageOpts{ReplyMarkup: reply.ReplyMarkup})
+				} else {
+					_, errSend = reply.Forward(c, chatID, &td.ForwardMessageOpts{})
+				}
+				if errSend == nil {
+					break
+				}
+				wait := getFloodWait(errSend)
+				if wait <= 0 {
+					break
+				}
+				retryAt := time.Now().Add(time.Duration(wait+10) * time.Second)
+				c.Logger.Warn("Broadcast paused by Telegram flood wait", "chat_id", chatID, "retry_after_seconds", wait)
+				for time.Now().Before(retryAt) && broadcastState.Load() != 2 {
+					time.Sleep(min(time.Until(retryAt), time.Second))
+				}
+				if broadcastState.Load() == 2 {
+					stopped = true
+					break
+				}
+				if attempt == 1 {
+					skippedForFlood = true
 				}
 			}
 			if stopped {
 				break
+			}
+			if skippedForFlood {
+				rateLimited++
+				fmt.Fprintf(&failedBuilder, "%d - %v (rate limited; kept in DB)\n", chatID, errSend)
+				continue
 			}
 
 			if errSend == nil {
@@ -316,6 +311,9 @@ Examples:
 					count++
 				} else {
 					ucount++
+				}
+				if broadcastState.Load() != 2 {
+					time.Sleep(200 * time.Millisecond)
 				}
 			} else {
 				failed++
@@ -325,16 +323,15 @@ Examples:
 					failedUsers = append(failedUsers, chatID)
 				}
 				c.Logger.Warn("Broadcast delivery failed", "chat_id", chatID, "error", errSend)
-				failedBuilder.WriteString(fmt.Sprintf("%d - %v\n", chatID, errSend))
+				fmt.Fprintf(&failedBuilder, "%d - %v\n", chatID, errSend)
 			}
-			time.Sleep(200 * time.Millisecond)
 		}
 
 		status := "ended"
 		if stopped {
 			status = "stopped"
 		}
-		text := fmt.Sprintf("Broadcast %s.\nGroups: %d\nUsers: %d\nFailed: %d\nProcessed: %d/%d", status, count, ucount, failed, count+ucount+failed, len(targets))
+		text := fmt.Sprintf("Broadcast %s.\nGroups: %d\nUsers: %d\nFailed: %d\nSkipped after 429: %d\nProcessed: %d/%d", status, count, ucount, failed, rateLimited, count+ucount+failed+rateLimited, len(targets))
 		failedStr := failedBuilder.String()
 		if _, err := sentMsg.EditText(c, text, nil); err != nil {
 			c.Logger.Warn("Could not update broadcast status", "error", err)
@@ -346,28 +343,32 @@ Examples:
 				fmt.Sprintf("errors_%d.txt", time.Now().UnixNano()),
 			)
 
-			if err := os.WriteFile(errFile, []byte(failedStr), 0600); err == nil {
+			if err = os.WriteFile(errFile, []byte(failedStr), 0600); err == nil {
 				defer os.Remove(errFile)
-				token, tokenErr := newBroadcastReportToken()
-				if tokenErr != nil {
-					c.Logger.Warn("Could not create broadcast cleanup button", "error", tokenErr)
-				}
+				var token string
 				var markup td.ReplyMarkup
-				if tokenErr == nil {
-					markup = broadcastCleanupKeyboard(token, failed)
+				caption := "Broadcast delivery errors."
+				if failed > 0 {
+					caption = fmt.Sprintf("Broadcast delivery errors. %d failed IDs can be removed from DB.", failed)
+					if tokenValue, tokenErr := newBroadcastReportToken(); tokenErr != nil {
+						c.Logger.Warn("Could not create broadcast cleanup button", "error", tokenErr)
+					} else {
+						token = tokenValue
+						markup = broadcastCleanupKeyboard(token, failed)
+					}
 				}
 
 				reportMsg, errSendDoc := m.ReplyDocument(
 					c,
 					td.InputFileLocal{Path: errFile},
-					&td.SendDocumentOpts{Caption: "Broadcast delivery errors. Tap the button to remove failed IDs from the database.", ReplyMarkup: markup},
+					&td.SendDocumentOpts{Caption: caption, ReplyMarkup: markup},
 				)
 
 				if errSendDoc != nil {
 					c.Logger.Warn("Could not send broadcast error report", "error", errSendDoc)
-				} else if tokenErr == nil && reportMsg != nil {
+				} else if token != "" && reportMsg != nil {
 					broadcastErrorReports.Set(token, &broadcastErrorReport{chatID: reportMsg.ChatId, messageID: reportMsg.Id, groups: failedGroups, users: failedUsers})
-				} else if tokenErr == nil {
+				} else if token != "" {
 					c.Logger.Warn("Broadcast error report returned no message; cleanup button is unavailable")
 				}
 			} else {

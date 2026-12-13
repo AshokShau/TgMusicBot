@@ -22,6 +22,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/AshokShau/gotdbot"
@@ -68,23 +69,34 @@ func main() {
 			startedAssistants++
 		}
 	}
+
 	if startedAssistants == 0 {
 		panic("no assistant could start; all configured assistants are frozen")
 	}
 
 	tdDir := "td"
 	_ = os.Remove(tdDir)
+
 	manager := gotdbot.NewClientManager("")
-	clientConfig := gotdbot.DefaultClientConfig()
-	clientConfig.AutoRetry = &gotdbot.AutoRetry{
-		ChatNotFound: true,
-		MaxFloodWait: 5 * time.Second,
+	_, key, _ := strings.Cut(config.Token, ":")
+	clientConfig := &gotdbot.ClientOpts{
+		DatabaseDirectory:     tdDir,
+		FilesDirectory:        filepath.Join(downloadsDir, "main"),
+		UseFileDatabase:       true,
+		UseChatInfoDatabase:   true,
+		UseMessageDatabase:    false,
+		DatabaseEncryptionKey: key,
+		DropPendingUpdates:    true,
+		UpdateWorkers:         16,
+		UpdateQueueSize:       2000,
+		ParseMode:             gotdbot.ParseModeHTML,
+		AutoRetry: &gotdbot.AutoRetry{
+			ChatNotFound:    true,
+			MessageNotFound: true,
+			MaxFloodWait:    time.Second * 5,
+		},
 	}
 
-	clientConfig.DatabaseDirectory = tdDir
-	clientConfig.UpdateWorkers = 16
-	clientConfig.ParseMode = gotdbot.ParseModeHTML
-	clientConfig.FilesDirectory = filepath.Join(downloadsDir, "main")
 	client, err := manager.RegisterClient(config.ApiId, config.ApiHash, config.Token, clientConfig)
 	if err != nil {
 		panic("failed to register client: " + err.Error())
