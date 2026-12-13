@@ -10,6 +10,7 @@ package bot
 
 import (
 	"ashokshau/tgmusic/internal/cache"
+	"ashokshau/tgmusic/internal/db"
 	"ashokshau/tgmusic/internal/utils"
 
 	"fmt"
@@ -24,7 +25,11 @@ func handleVoiceChatMessage(c *td.Client, update *td.UpdateNewMessage) error {
 
 	if m.IsGroup() {
 		text := fmt.Sprintf(
-			"This chat (%d) is not a supergroup yet.\n<b>⚠️ Please convert this chat to a supergroup and add me as admin.</b>\n\nIf you don't know how to convert, use this guide:\n🔗 https://te.legra.ph/How-to-Convert-a-Group-to-a-Supergroup-01-02\n\nIf you have any questions, join our support group:",
+			"This chat (%d) is not a supergroup yet.\n"+
+				"<b>⚠️ Please convert this chat to a supergroup and add me as admin.</b>\n\n"+
+				"If you don't know how to convert, use this guide:\n"+
+				"🔗 https://te.legra.ph/How-to-Convert-a-Group-to-a-Supergroup-01-02\n\n"+
+				"If you have any questions, join our support group:",
 			chatID,
 		)
 
@@ -36,32 +41,42 @@ func handleVoiceChatMessage(c *td.Client, update *td.UpdateNewMessage) error {
 			c.Logger.Warnf("send group upgrade notice in chat %d: %v", chatID, err)
 		}
 
-		time.Sleep(1 * time.Second)
+		time.Sleep(time.Second)
+
 		if err := c.LeaveChat(chatID); err != nil {
 			c.Logger.Warnf("leave basic group %d: %v", chatID, err)
 		}
+
+		_ = db.Instance.RemoveChat(chatID)
 		return nil
 	}
 
-	if chatID > 0 {
-		go storeUserToDB(chatID)
+	switch {
+	case m.IsPrivate():
+		added, err := db.Instance.AddUserIfNew(chatID)
+		if err != nil {
+			c.Logger.Warn("Failed to save private user", "user_id", chatID, "error", err)
+		} else if added {
+			sendLog(c, fmt.Sprintf("#NEW_USER\n<b>Started bot:</b> %s", actorMention(chatID)))
+		}
+
+	case m.IsChannel():
+		// Don't save channels in the database.
+		if err := db.Instance.RemoveChat(chatID); err != nil {
+			c.Logger.Warn("Failed to remove channel from chat DB", "chat_id", chatID, "error", err)
+		}
+
+	case m.IsSupergroup():
+		if err := db.Instance.AddChat(chatID); err != nil {
+			c.Logger.Warn("Failed to save supergroup", "chat_id", chatID, "error", err)
+		}
 	}
 
-	if m.Content == nil {
-		return nil
-	}
-	var message string
 	switch m.Content.(type) {
-	case *td.MessageVideoChatStarted:
+	case *td.MessageVideoChatStarted, *td.MessageVideoChatEnded:
 		cache.ChatCache.ClearChat(chatID)
-		message = "🎙️ Video chat started!\nUse /play <song name> to play music."
-	case *td.MessageVideoChatEnded:
-		cache.ChatCache.ClearChat(chatID)
-		message = "🎧 Video chat ended!\nAll queues cleared."
+		return td.EndGroups
 	default:
 		return nil
 	}
-
-	_, _ = c.SendMessage(chatID, message, nil)
-	return td.EndGroups
 }

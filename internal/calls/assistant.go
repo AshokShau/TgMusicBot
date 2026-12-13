@@ -223,6 +223,18 @@ func (c *TelegramCalls) getAccountIndex(chatID int64) (int, error) {
 	return newAccountIndex, nil
 }
 
+// IsAssistant identifies an assistant without assigning one to a chat.
+func (c *TelegramCalls) IsAssistant(userID int64) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, account := range c.accounts {
+		if account != nil && account.self != nil && account.self.ID == userID {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *TelegramCalls) GetAccount(chatID int64) (*AssistantAccount, int, error) {
 	accountIndex, err := c.getAccountIndex(chatID)
 	if err != nil {

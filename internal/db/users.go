@@ -25,25 +25,31 @@ type Users struct {
 
 // AddUser adds a new user to the database if they do not already exist.
 func (db *Database) AddUser(userID int64) error {
+	_, err := db.AddUserIfNew(userID)
+	return err
+}
+
+// AddUserIfNew reports whether this call inserted a new user.
+func (db *Database) AddUserIfNew(userID int64) (bool, error) {
 	key := toKey(userID)
 	if _, ok := db.userCache.Get(key); ok {
-		return nil
+		return false, nil
 	}
 
 	ctx, cancel := db.ctx()
 	defer cancel()
 
-	_, err := db.userDB.UpdateOne(ctx,
+	result, err := db.userDB.UpdateOne(ctx,
 		bson.M{"_id": userID},
 		bson.M{"$setOnInsert": bson.M{}},
 		options.UpdateOne().SetUpsert(true),
 	)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	db.userCache.Set(key, &Users{ID: userID})
-	return nil
+	return result.UpsertedCount > 0, nil
 }
 
 // RemoveUser removes a user from the database and cache.

@@ -45,11 +45,11 @@ func main() {
 	defer stopDisk()
 	disk.Start(diskContext, downloadsDir)
 
-	if err := db.InitDatabase(); err != nil {
+	if err = db.InitDatabase(); err != nil {
 		panic("failed to connect database: " + err.Error())
 	}
 	defer func() {
-		if err := db.Instance.Close(); err != nil {
+		if err = db.Instance.Close(); err != nil {
 			log.Errorf("close database connection: %v", err)
 		}
 	}()

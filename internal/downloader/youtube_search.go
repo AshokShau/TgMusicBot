@@ -334,8 +334,8 @@ func searchYouTube(query string, limit int, parentContext ...context.Context) ([
 
 	var initialData map[string]any
 	for _, marker := range [][]byte{[]byte("var ytInitialData = "), []byte("window[\"ytInitialData\"] = ")} {
-		if start := bytes.Index(page, marker); start >= 0 {
-			if err := json.NewDecoder(bytes.NewReader(page[start+len(marker):])).Decode(&initialData); err == nil {
+		if _, after, ok := bytes.Cut(page, marker); ok {
+			if err := json.NewDecoder(bytes.NewReader(after)).Decode(&initialData); err == nil {
 				var tracks []utils.GetUrlTrack
 				parseResults(initialData["contents"], &tracks, limit)
 				if len(tracks) > 0 {

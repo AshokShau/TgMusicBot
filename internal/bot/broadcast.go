@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,13 +62,7 @@ func newBroadcastReportToken() (string, error) {
 }
 
 func broadcastCleanupHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
-	allowed := false
-	for _, dev := range config.DEVS {
-		if dev == cb.SenderUserId {
-			allowed = true
-			break
-		}
-	}
+	allowed := slices.Contains(config.DEVS, cb.SenderUserId)
 	if !allowed {
 		_ = cb.Answer(c, "Only developers can remove broadcast recipients.", &td.CallbackAnswerOpts{ShowAlert: true})
 		return td.EndGroups
@@ -136,8 +131,7 @@ func broadcastCleanupHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error 
 }
 
 func getFloodWait(err error) int {
-	var tdErr *td.Error
-	if errors.As(err, &tdErr) {
+	if tdErr, ok := errors.AsType[*td.Error](err); ok {
 		return tdErr.GetRetryAfter()
 	}
 	return 0
