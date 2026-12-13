@@ -10,63 +10,167 @@ package calls
 
 import (
 	"ashokshau/tgmusic/internal/cache"
-	"ashokshau/tgmusic/internal/config"
 	"ashokshau/tgmusic/ntgcalls"
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
+	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 )
 
-func getVideoDimensions(filePath string) (int, int) {
+type probedStream struct {
+	CodecType  string `json:"codec_type"`
+	CodecName  string `json:"codec_name"`
+	Channels   int    `json:"channels"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	HasBFrames *int   `json:"has_b_frames"`
+	FrameRate  string `json:"avg_frame_rate"`
+}
+
+type mediaProbe struct {
+	Streams []probedStream `json:"streams"`
+	Format  struct {
+		Duration string `json:"duration"`
+	} `json:"format"`
+}
+
+func probeMedia(filePath string) (mediaProbe, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", filePath)
+	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-show_entries",
+		"format=duration:stream=codec_type,codec_name,channels,width,height,has_b_frames,avg_frame_rate", "-of", "json", filePath)
 	out, err := cmd.Output()
 	if err != nil {
-		logger.Warn("[getVideoDimensions] Failed to get video dimensions (%s): %v", filePath, err)
-		return 0, 0
+		return mediaProbe{}, err
 	}
-	dimensions := strings.Split(strings.TrimSpace(string(out)), "x")
-	if len(dimensions) != 2 {
-		logger.Warn("[getVideoDimensions] Invalid video dimensions(%s): %s", filePath, string(out))
-		return 0, 0
+	var probe mediaProbe
+	if err := json.Unmarshal(out, &probe); err != nil {
+		return mediaProbe{}, err
+	}
+	return probe, nil
+}
+
+func (p mediaProbe) stream(kind string) *probedStream {
+	for i := range p.Streams {
+		if p.Streams[i].CodecType == kind {
+			return &p.Streams[i]
+		}
+	}
+	return nil
+}
+
+func canCopyAudio(stream *probedStream) bool {
+	return stream != nil && stream.CodecName == "opus" && (stream.Channels == 1 || stream.Channels == 2)
+}
+
+func canCopyVideo(stream *probedStream, width, height, fps int) bool {
+	if stream == nil || stream.Width <= 0 || stream.Height <= 0 ||
+		stream.Width != width || stream.Height != height ||
+		(stream.HasBFrames != nil && *stream.HasBFrames != 0) {
+		return false
+	}
+	frameRate := parseFrameRate(stream.FrameRate)
+	if frameRate <= 0 || frameRate > float64(fps) {
+		return false
 	}
 
-	width, _ := strconv.Atoi(dimensions[0])
-	height, _ := strconv.Atoi(dimensions[1])
-	return width, height
+	switch stream.CodecName {
+	case "h264", "vp8", "vp9", "av1":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseFrameRate(value string) float64 {
+	numerator, denominator, hasDenominator := strings.Cut(value, "/")
+	n, err := strconv.ParseFloat(numerator, 64)
+	if err != nil {
+		return 0
+	}
+	d := 1.0
+	if hasDenominator {
+		d, err = strconv.ParseFloat(denominator, 64)
+		if err != nil || d == 0 {
+			return 0
+		}
+	}
+	rate := n / d
+	if math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return 0
+	}
+	return rate
+}
+
+func seekOnly(parameters string) bool {
+	args := strings.Fields(parameters)
+	if len(args)%2 != 0 {
+		return false
+	}
+	for i := 0; i < len(args); i += 2 {
+		switch args[i] {
+		case "-ss", "-to", "-t":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func shellQuote(value string) string {
+	if runtime.GOOS == "windows" {
+		return "\"" + strings.ReplaceAll(value, "\"", "\\\"") + "\""
+	}
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
 var urlRegex = regexp.MustCompile(`^https?://`)
 
-// getMediaDescription creates a media description for ntgcalls based on the provided file path, video status, and ffmpeg parameters.
+const opusBitrate uint32 = 128_000
+
 func getMediaDescription(filePath string, isVideo bool, chatId int64, ffmpegParameters string) ntgcalls.MediaDescription {
-	var duration int
-	track := cache.ChatCache.GetPlayingTrack(chatId)
-	if track != nil {
-		duration = int(track.Duration)
+	// Let the native reader handle supported local files so compatible streams
+	// can pass through without starting FFmpeg.
+	if ffmpegParameters == "" {
+		if file, err := os.Stat(filePath); err == nil && file.Mode().IsRegular() {
+			if info, err := ntgcalls.GetMediaInfo(filePath); err == nil {
+				if desc, ok := nativeMediaDescription(filePath, isVideo, info); ok {
+					return desc
+				}
+			} else {
+				logger.Warn("NTgCalls could not inspect local media", "path", filePath, "error", err)
+			}
+		}
 	}
 
-	bitrate := uint32(config.AudioBitrate)
+	probe, probeErr := probeMedia(filePath)
+	if probeErr != nil {
+		logger.Warn("[getMediaDescription] ffprobe failed for %s: %v", filePath, probeErr)
+	}
+
+	audioFormat := ntgcalls.MediaFormatPCM
+	bitrate := opusBitrate
 	audioDescription := &ntgcalls.AudioDescription{
 		MediaSource:  ntgcalls.MediaSourceShell,
 		SampleRate:   48000,
 		ChannelCount: 2,
 		Bitrate:      &bitrate,
+		Format:       &audioFormat,
 	}
 
-	quotedPath := fmt.Sprintf("\"%s\"", filePath)
+	quotedPath := shellQuote(filePath)
 	isURL := urlRegex.MatchString(filePath)
-	isLive := isURL && duration == 0
-
-	var audioCmd strings.Builder
-	audioCmd.WriteString("ffmpeg ")
-	if isLive {
-		audioCmd.WriteString("-reconnect 1 -reconnect_at_eof 1 -reconnect_streamed 1 -reconnect_delay_max 2 ")
+	isLive := isURL && (probeErr == nil && probe.Format.Duration == "")
+	if isURL && probeErr != nil {
+		track := cache.ChatCache.GetPlayingTrack(chatId)
+		isLive = track == nil || track.Duration == 0
 	}
 
 	var seekFlags, filterFlags string
@@ -78,20 +182,24 @@ func getMediaDescription(filePath string, isVideo bool, chatId int64, ffmpegPara
 		}
 	}
 
-	if seekFlags != "" {
-		audioCmd.WriteString(seekFlags + " ")
+	var inputFlags strings.Builder
+	if isURL && !isLive {
+		inputFlags.WriteString("-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2 ")
 	}
-	audioCmd.WriteString("-i " + quotedPath + " ")
-	if filterFlags != "" {
-		audioCmd.WriteString(filterFlags + " ")
-	}
-	audioCmd.WriteString(fmt.Sprintf(
-		"-f s16le -ac %d -ar %d -v quiet pipe:1",
-		audioDescription.ChannelCount,
-		audioDescription.SampleRate,
-	))
 
-	audioDescription.Input = audioCmd.String()
+	if seekFlags != "" {
+		inputFlags.WriteString(seekFlags + " ")
+	}
+
+	canPassthrough := probeErr == nil && filterFlags == "" && seekOnly(seekFlags)
+	if audio := probe.stream("audio"); canPassthrough && canCopyAudio(audio) {
+		audioFormat = ntgcalls.MediaFormatOgg
+		audioDescription.ChannelCount = uint8(audio.Channels)
+		audioDescription.Input = fmt.Sprintf("ffmpeg %s-i %s -map 0:a:0 -vn -c:a copy -page_duration 20000 -f ogg -v error pipe:1", inputFlags.String(), quotedPath)
+	} else {
+		audioDescription.Input = fmt.Sprintf("ffmpeg %s-i %s %s-f s16le -ac %d -ar %d -v quiet pipe:1",
+			inputFlags.String(), quotedPath, filterFlagsWithSpace(filterFlags), audioDescription.ChannelCount, audioDescription.SampleRate)
+	}
 
 	if !isVideo {
 		return ntgcalls.MediaDescription{
@@ -99,64 +207,85 @@ func getMediaDescription(filePath string, isVideo bool, chatId int64, ffmpegPara
 		}
 	}
 
-	originalWidth, originalHeight := getVideoDimensions(filePath)
-	width := 1280
-	height := 720
-
-	if originalWidth > 0 && originalHeight > 0 {
-		ratio := float64(originalWidth) / float64(originalHeight)
-
-		newW := min(originalWidth, width)
-		newH := int(float64(newW) / ratio)
-
-		if newH > height {
-			newH = height
-			newW = int(float64(newH) * ratio)
-		}
-
-		if newW%2 != 0 {
-			newW--
-		}
-
-		if newH%2 != 0 {
-			newH--
-		}
-
-		width = newW
-		height = newH
+	video := probe.stream("video")
+	width, height := 1280, 720
+	if video != nil {
+		width, height = fitVideoResolution(video.Width, video.Height)
 	}
 
+	videoFormat := ntgcalls.MediaFormatI420
 	videoDescription := &ntgcalls.VideoDescription{
 		MediaSource: ntgcalls.MediaSourceShell,
 		Width:       int16(width),
 		Height:      int16(height),
 		Fps:         30,
+		Format:      &videoFormat,
 	}
-
-	var videoCmd strings.Builder
-	videoCmd.WriteString("ffmpeg ")
-	if isLive {
-		videoCmd.WriteString("-reconnect 1 -reconnect_at_eof 1 -reconnect_streamed 1 -reconnect_delay_max 2 ")
+	if canPassthrough && canCopyVideo(video, width, height, int(videoDescription.Fps)) {
+		videoFormat = ntgcalls.MediaFormatMatroska
+		videoDescription.Input = fmt.Sprintf("ffmpeg %s-i %s -map 0:v:0 -an -c:v copy -f matroska -v error pipe:1", inputFlags.String(), quotedPath)
+	} else {
+		videoDescription.Input = fmt.Sprintf("ffmpeg %s-i %s %s-f rawvideo -r %d -pix_fmt yuv420p -vf scale=%d:%d -v quiet pipe:1",
+			inputFlags.String(), quotedPath, filterFlagsWithSpace(filterFlags), videoDescription.Fps, videoDescription.Width, videoDescription.Height)
 	}
-
-	if seekFlags != "" {
-		videoCmd.WriteString(seekFlags + " ")
-	}
-	videoCmd.WriteString("-i " + quotedPath + " ")
-	if filterFlags != "" {
-		videoCmd.WriteString(filterFlags + " ")
-	}
-	videoCmd.WriteString(fmt.Sprintf(
-		"-f rawvideo -r %d -pix_fmt yuv420p -vf scale=%d:%d -v quiet pipe:1",
-		videoDescription.Fps,
-		videoDescription.Width,
-		videoDescription.Height,
-	))
-
-	videoDescription.Input = videoCmd.String()
 
 	return ntgcalls.MediaDescription{
 		Microphone: audioDescription,
 		Camera:     videoDescription,
 	}
+}
+
+func nativeMediaDescription(path string, isVideo bool, info ntgcalls.MediaInfo) (ntgcalls.MediaDescription, bool) {
+	if info.Audio == nil || !info.Audio.Supported || (isVideo && (info.Video == nil || !info.Video.Supported)) {
+		return ntgcalls.MediaDescription{}, false
+	}
+	format := ntgcalls.MediaFormatAuto
+	bitrate := opusBitrate
+	desc := ntgcalls.MediaDescription{
+		Microphone: &ntgcalls.AudioDescription{
+			MediaSource:  ntgcalls.MediaSourceFile,
+			Input:        path,
+			SampleRate:   48000,
+			ChannelCount: 2,
+			Bitrate:      &bitrate,
+			Format:       &format,
+		},
+	}
+	if info.Audio.Passthrough && (info.Audio.Channels == 1 || info.Audio.Channels == 2) {
+		desc.Microphone.ChannelCount = info.Audio.Channels
+	}
+	if isVideo {
+		width, height := fitVideoResolution(int(info.Video.Width), int(info.Video.Height))
+		desc.Camera = &ntgcalls.VideoDescription{
+			MediaSource: ntgcalls.MediaSourceFile,
+			Input:       path,
+			Width:       int16(width),
+			Height:      int16(height),
+			Fps:         30,
+			Format:      &format,
+		}
+	}
+	return desc, true
+}
+
+func fitVideoResolution(sourceWidth, sourceHeight int) (int, int) {
+	width, height := 1280, 720
+	if sourceWidth <= 0 || sourceHeight <= 0 {
+		return width, height
+	}
+	ratio := float64(sourceWidth) / float64(sourceHeight)
+	width = min(sourceWidth, width)
+	height = int(float64(width) / ratio)
+	if height > 720 {
+		height = 720
+		width = int(float64(height) * ratio)
+	}
+	return width &^ 1, height &^ 1
+}
+
+func filterFlagsWithSpace(flags string) string {
+	if flags != "" {
+		return flags + " "
+	}
+	return ""
 }

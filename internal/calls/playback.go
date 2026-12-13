@@ -13,16 +13,15 @@ import (
 	"ashokshau/tgmusic/internal/db"
 	"ashokshau/tgmusic/internal/disk"
 	"ashokshau/tgmusic/internal/downloader"
-	"ashokshau/tgmusic/internal/messaging"
 	"ashokshau/tgmusic/internal/utils"
 	"context"
 	"errors"
 	"fmt"
 	"html"
-	"log/slog"
 	"strings"
 
 	td "github.com/AshokShau/gotdbot"
+	gogram "github.com/xAmarnath/gogram"
 )
 
 // errorKind classifies a Telegram group call error for retry strategy.
@@ -35,7 +34,44 @@ const (
 	errUnknown                    // log and return as-is
 )
 
+type playbackFailure struct {
+	assistantID int64
+	err         error
+}
+
+func (e *playbackFailure) Error() string { return e.err.Error() }
+func (e *playbackFailure) Unwrap() error { return e.err }
+
+func assistantAccountID(call *AssistantAccount) int64 {
+	if call != nil && call.self != nil {
+		return call.self.ID
+	}
+	return 0
+}
+
+func failedPlayback(call *AssistantAccount, err error) error {
+	if id := assistantAccountID(call); id != 0 {
+		return &playbackFailure{assistantID: id, err: err}
+	}
+	return err
+}
+
+func telegramErrorCode(err error) string {
+	if rpc, ok := errors.AsType[*gogram.ErrResponseCode](err); ok {
+		return rpc.Message
+	}
+	return ""
+}
+
 func classifyError(err error) errorKind {
+	switch telegramErrorCode(err) {
+	case "GROUPCALL_FORBIDDEN", "GROUPCALL_INVALID":
+		return errFatal
+	case "CHANNELS_TOO_MUCH", "FROZEN_METHOD_INVALID", "FLOOD_WAIT_X", "FLOOD_PREMIUM_WAIT_X", "USER_DEACTIVATED":
+		return errRotate
+	case "GROUPCALL_ADD_PARTICIPANTS_FAILED", "INTERDC_X_CALL_ERROR":
+		return errRetryOnce
+	}
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "is closed"),
@@ -49,7 +85,8 @@ func classifyError(err error) errorKind {
 		return errRetryOnce
 	case strings.Contains(msg, "CHANNELS_TOO_MUCH"),
 		strings.Contains(msg, "FROZEN_METHOD_INVALID"),
-		strings.Contains(msg, "FLOOD_WAIT_X"),
+		strings.Contains(msg, "FLOOD_WAIT_"),
+		strings.Contains(msg, "FLOOD_PREMIUM_WAIT_"),
 		strings.Contains(msg, "limiting join attempts"),
 		strings.Contains(msg, "USER_DEACTIVATED"):
 		return errRotate
@@ -58,25 +95,44 @@ func classifyError(err error) errorKind {
 	}
 }
 
-func fatalMessage(err error) error {
-	msg := err.Error()
-	if strings.Contains(msg, "is closed") || strings.Contains(msg, "GROUPCALL_FORBIDDEN") {
-		return errors.New("<b>No active video chat found.</b>\n\nPlease start one and <b>try again</b>")
+func playbackErrorMessage(err error) string {
+	identity := "The assistant"
+	var failure *playbackFailure
+	if errors.As(err, &failure) && failure.assistantID != 0 {
+		identity = fmt.Sprintf("Assistant <code>%d</code>", failure.assistantID)
 	}
-
-	if strings.Contains(msg, "GROUPCALL_INVALID") {
-		return errors.New("<b>GROUPCALL_INVALID:</b> start a video chat and try again.\n\nIf the problem persists, please report it to the developer.")
+	code := telegramErrorCode(err)
+	message := strings.ToLower(err.Error())
+	switch {
+	case code == "GROUPCALL_INVALID" || strings.Contains(message, "groupcall_invalid") || strings.Contains(message, "no active group call"):
+		return "<b>Voice chat is unavailable.</b> Start a new voice chat and try again."
+	case code == "GROUPCALL_FORBIDDEN" || strings.Contains(message, "is closed") || strings.Contains(message, "groupcall_forbidden"):
+		return "<b>No active video chat found.</b> Please start one and try again."
+	case code == "USER_BANNED_IN_CHANNEL":
+		return identity + " cannot join. Please unban this account in the group's member settings and try again."
+	case code == "CHANNEL_PRIVATE":
+		return identity + " cannot join. Check whether this account is banned or lacks access to the group, then try again."
+	case code == "CHAT_ADMIN_REQUIRED":
+		return identity + " cannot join. Check the bot's admin permissions and the assistant's group access."
+	case code == "FLOOD_WAIT_X" || code == "FLOOD_PREMIUM_WAIT_X" || strings.Contains(message, "flood_wait") || strings.Contains(message, "limiting join attempts"):
+		return "Telegram is temporarily limiting assistant joins. Please try again later."
+	case code == "CHANNELS_TOO_MUCH" || strings.Contains(message, "channels_too_much"):
+		return "The assistant has joined too many channels or supergroups. No available assistant could start playback. Please try again later."
+	case strings.Contains(message, "invite link"), strings.Contains(message, "invite_hash"):
+		return "The assistant invite link is invalid or expired. Please run /reload and try again."
+	case strings.Contains(message, "banned"), strings.Contains(message, "restricted"), strings.Contains(message, "admin"):
+		return identity + " cannot join. Please unban or unrestrict this account, or give the bot permission to ban users so it can restore the assistant."
+	default:
+		return "Unable to start playback: " + html.EscapeString(err.Error())
 	}
-	return err
 }
 
 func (c *TelegramCalls) playMediaWithAssistant(bot *td.Client, chatID int64, filePath string, video bool, ffmpegParameters string, call *AssistantAccount, index int) error {
 	if chatID > 0 {
-		return errors.New("private calls are not supported for media playback")
+		return fmt.Errorf("Playback is only available in groups.")
 	}
 
 	if err := c.ensureAssistantMember(bot, chatID, call, index); err != nil {
-		cache.ChatCache.ClearChat(chatID)
 		return err
 	}
 
@@ -88,7 +144,6 @@ func (c *TelegramCalls) playMediaWithAssistant(bot *td.Client, chatID int64, fil
 
 	mediaDesc := getMediaDescription(filePath, video, chatID, ffmpegParameters)
 	if err := c.startCallStream(context.Background(), call, chatID, mediaDesc); err != nil {
-		cache.ChatCache.ClearChat(chatID)
 		return err
 	}
 
@@ -102,7 +157,9 @@ func (c *TelegramCalls) playMediaWithAssistant(bot *td.Client, chatID int64, fil
 func (c *TelegramCalls) PlayMedia(bot *td.Client, chatID int64, filePath string, video bool, ffmpegParameters ...string) (err error) {
 	release := disk.Hold(filePath)
 	defer func() {
-		if err == nil {
+		if err != nil {
+			cache.ChatCache.ClearChat(chatID)
+		} else {
 			disk.SetPlaying(chatID, filePath)
 		}
 		release()
@@ -113,41 +170,31 @@ func (c *TelegramCalls) PlayMedia(bot *td.Client, chatID int64, filePath string,
 		ffParam = ffmpegParameters[0]
 	}
 
+	if chatID > 0 {
+		return fmt.Errorf("Playback is only available in groups.")
+	}
 	call, index, err := c.GetAccount(chatID)
 	if err != nil {
-		return err
+		logger.Errorf("get playback assistant for chat %d: %v", chatID, err)
+		return fmt.Errorf("No playback assistant is available right now. Please try again later.")
 	}
-
-	err = c.playMediaWithAssistant(bot, chatID, filePath, video, ffParam, call, index)
+	err = c.playWithAssistants(chatID, call, index, playbackActions{
+		attempt: func(call *AssistantAccount, index int) error {
+			return c.playMediaWithAssistant(bot, chatID, filePath, video, ffParam, call, index)
+		},
+		save: func(index int) {
+			if err := db.Instance.SetAssistant(chatID, index); err != nil {
+				logger.Errorf("save assistant %d for chat %d: %v", index, chatID, err)
+			}
+		},
+		evict: func(index int, err error) {
+			c.evictAssistant(chatID, index, err)
+		},
+	})
 	if err == nil {
-		_ = db.Instance.SetAssistant(chatID, index)
 		return nil
 	}
-
-	switch classifyError(err) {
-	case errFatal:
-		return fatalMessage(err)
-
-	case errUnknown:
-		logger.Error("Failed to play the media", "error", err, "index", index, "chatID", chatID)
-		return fmt.Errorf("playback failed: %w", err)
-
-	case errRetryOnce:
-		err = c.playMediaWithAssistant(bot, chatID, filePath, video, ffParam, call, index)
-		if err == nil {
-			_ = db.Instance.SetAssistant(chatID, index)
-			return nil
-		}
-		if classifyError(err) != errRotate {
-			return fmt.Errorf("playback failed: %w", err)
-		}
-		fallthrough // GROUPCALL_ADD_PARTICIPANTS_FAILED can escalate to rotation
-
-	case errRotate:
-		c.evictAssistant(chatID, index, err)
-	}
-
-	return c.rotateAndPlay(bot, chatID, filePath, video, ffParam, map[int]bool{index: true}, err)
+	return errors.New(playbackErrorMessage(err))
 }
 
 func (c *TelegramCalls) evictAssistant(chatID int64, index int, err error) {
@@ -157,44 +204,45 @@ func (c *TelegramCalls) evictAssistant(chatID int64, index int, err error) {
 	}
 }
 
-func (c *TelegramCalls) rotateAndPlay(bot *td.Client, chatID int64, filePath string, video bool, ffmpegParameters string, tried map[int]bool, lastErr error) error {
-	for {
-		call, nextIndex, err := c.nextUntried(tried)
-		if err != nil {
-			logger.Error("Playback failed after full rotation", "error", lastErr, "chatID", chatID)
-			return fmt.Errorf("playback failed after trying all assistants: %w", lastErr)
-		}
-		tried[nextIndex] = true
+type playbackActions struct {
+	attempt func(*AssistantAccount, int) error
+	save    func(int)
+	evict   func(int, error)
+}
 
-		err = c.playMediaWithAssistant(bot, chatID, filePath, video, ffmpegParameters, call, nextIndex)
+// playWithAssistants tries each assistant once, retrying transient call errors
+// once on the same account before rotating.
+func (c *TelegramCalls) playWithAssistants(chatID int64, call *AssistantAccount, index int, actions playbackActions) error {
+	tried := make(map[int]bool)
+	for {
+		tried[index] = true
+		err := actions.attempt(call, index)
 		if err == nil {
-			_ = db.Instance.SetAssistant(chatID, nextIndex)
+			actions.save(index)
 			return nil
 		}
-		lastErr = err
+		logger.Warnf("start playback in chat %d with assistant index %d (ID %d): %v", chatID, index, assistantAccountID(call), err)
 
-		switch classifyError(err) {
-		case errRetryOnce:
-			err = c.playMediaWithAssistant(bot, chatID, filePath, video, ffmpegParameters, call, nextIndex)
+		if classifyError(err) == errRetryOnce {
+			err = actions.attempt(call, index)
 			if err == nil {
-				_ = db.Instance.SetAssistant(chatID, nextIndex)
+				actions.save(index)
 				return nil
 			}
-			lastErr = err
-			if classifyError(err) == errRotate {
-				c.evictAssistant(chatID, nextIndex, err)
-				continue
-			}
-			return fmt.Errorf("playback failed: %w", lastErr)
-
-		case errRotate:
-			c.evictAssistant(chatID, nextIndex, err)
-			continue
-
-		default:
-			// errFatal or errUnknown — stop rotating.
-			return fmt.Errorf("playback failed: %w", lastErr)
+			logger.Warnf("retry playback in chat %d with assistant index %d (ID %d): %v", chatID, index, assistantAccountID(call), err)
 		}
+		if classifyError(err) != errRotate {
+			return failedPlayback(call, err)
+		}
+		actions.evict(index, err)
+
+		nextCall, nextIndex, nextErr := c.nextUntried(tried)
+		if nextErr != nil {
+			logger.Errorf("find another playback assistant in chat %d: %v; last playback error: %v", chatID, nextErr, err)
+			return failedPlayback(call, err)
+		}
+		logger.Infof("retrying playback in chat %d with assistant %d after assistant %d failed", chatID, nextIndex, index)
+		call, index = nextCall, nextIndex
 	}
 }
 
@@ -209,66 +257,72 @@ func (c *TelegramCalls) prepareTrackDownload(bot *td.Client, song *utils.PlayerC
 		err = errors.New("download returned no file")
 	}
 	if err != nil {
-		_, _ = reply.EditText(bot, "⚠️ Download failed. Skipping track...", nil)
+		logger.Warnf("download queued track for chat %d: %v", reply.ChatId, err)
+		if _, editErr := reply.EditText(bot, "⚠️ Download failed. Skipping track...", nil); editErr != nil {
+			logger.Warnf("send queued download failure in chat %d: %v", reply.ChatId, editErr)
+		}
 		return err
 	}
 
 	return nil
 }
 
-func (c *TelegramCalls) PlayNext(bot *td.Client, chatID int64, quiet ...bool) error {
+func (c *TelegramCalls) PlayNext(bot *td.Client, chatID int64) error {
 	loop := cache.ChatCache.GetLoopCount(chatID)
 	if loop > 0 {
 		cache.ChatCache.SetLoopCount(chatID, loop-1)
 		if currentsSong := cache.ChatCache.GetPlayingTrack(chatID); currentsSong != nil {
-			return c.playTrack(bot, chatID, currentsSong, quiet...)
+			return c.playTrack(bot, chatID, currentsSong)
 		}
 	}
 
 	finishedTrack := cache.ChatCache.RemoveCurrentSong(chatID)
 	if nextSong := cache.ChatCache.GetPlayingTrack(chatID); nextSong != nil {
-		return c.playTrack(bot, chatID, nextSong, quiet...)
+		return c.playTrack(bot, chatID, nextSong)
 	}
 
 	lastTrack := cache.ChatCache.GetLastAutoplayTrackID(chatID)
-	silent := len(quiet) > 0 && quiet[0]
 	if finishedTrack != nil {
-		silent = silent || finishedTrack.Silent
 		if finishedTrack.Platform == utils.Telegram || finishedTrack.Platform == utils.DirectLink {
 			lastTrack = strings.TrimSpace(finishedTrack.Name + " " + finishedTrack.Channel)
 		}
 	}
 	if lastTrack != "" && cache.ChatCache.GetAutoplay(chatID) {
-		return c.handleAutoplay(bot, chatID, lastTrack, silent)
+		return c.handleAutoplay(bot, chatID, lastTrack)
 	}
 
-	return c.handleNoSong(bot, chatID, silent)
+	return c.handleNoSong(bot, chatID)
 }
 
-func (c *TelegramCalls) handleNoSong(bot *td.Client, chatID int64, quiet ...bool) error {
+func (c *TelegramCalls) handleNoSong(bot *td.Client, chatID int64) error {
 	_ = c.Stop(chatID, false)
-	_, _ = messaging.Send(bot, chatID, "🎵 Queue finished. Add more songs with /play.", nil, len(quiet) > 0 && quiet[0])
-	return nil
+	_, sendErr := bot.SendMessage(chatID, "🎵 Queue finished. Add more songs with /play.", nil)
+	if sendErr != nil {
+		logger.Warnf("send queue finished in chat %d: %v", chatID, sendErr)
+	}
+	return sendErr
 }
 
-func (c *TelegramCalls) playTrack(bot *td.Client, chatID int64, song *utils.PlayerCache, quiet ...bool) error {
+func (c *TelegramCalls) playTrack(bot *td.Client, chatID int64, song *utils.PlayerCache) error {
 	reply, err := bot.SendMessage(chatID, fmt.Sprintf("Downloading %s...", song.Name), nil)
 	if err != nil {
-		slog.Info("[playTrack] Failed to send message", "error", err)
+		logger.Warnf("send download progress in chat %d: %v", chatID, err)
 		return err
 	}
 
-	return c.PlayTrackWithMessage(bot, reply, chatID, song, quiet...)
+	return c.PlayTrackWithMessage(bot, reply, chatID, song)
 }
 
 // PlayTrackWithMessage starts the queued track using an existing progress message.
-func (c *TelegramCalls) PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache, quiet ...bool) error {
+func (c *TelegramCalls) PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache) error {
 	if err := c.prepareTrackDownload(bot, song, reply); err != nil {
-		return c.PlayNext(bot, chatID, quiet...)
+		return c.PlayNext(bot, chatID)
 	}
 
 	if err := c.PlayMedia(bot, chatID, song.FilePath, song.IsVideo); err != nil {
-		_, _ = reply.EditText(bot, err.Error(), &td.EditMessageTextOpts{ParseMode: "HTML", DisableWebPagePreview: true})
+		if _, editErr := reply.EditText(bot, err.Error(), &td.EditMessageTextOpts{ParseMode: "HTML", DisableWebPagePreview: true}); editErr != nil {
+			logger.Warnf("send playback failure in chat %d: %v", chatID, editErr)
+		}
 		return nil
 	}
 
@@ -284,15 +338,14 @@ func (c *TelegramCalls) PlayTrackWithMessage(bot *td.Client, reply *td.Message, 
 		html.EscapeString(song.User),
 	)
 
-	_, err := messaging.FinishProgress(bot, reply, text, &td.EditMessageTextOpts{
+	_, err := reply.EditText(bot, text, &td.EditMessageTextOpts{
 		ReplyMarkup:           utils.ControlButtons("play"),
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
-	}, song.Silent || (len(quiet) > 0 && quiet[0]))
+	})
 
-	if err != nil {
-		slog.Info("[playTrack] Failed to edit message", "error", err)
-		return nil
+	if err != nil && !strings.Contains(err.Error(), "MESSAGE_NOT_MODIFIED") {
+		logger.Warnf("edit playback progress in chat %d: %v", chatID, err)
 	}
 
 	return nil

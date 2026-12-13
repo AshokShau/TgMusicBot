@@ -5,20 +5,13 @@ import "C"
 import "sync"
 
 type Client struct {
-	handle                       *C.ntg_instance
-	mutex                        sync.RWMutex
-	connectionChangeCallbacks    []ConnectionChangeCallback
-	streamEndCallbacks           []StreamEndCallback
-	upgradeCallbacks             []UpgradeCallback
-	signalCallbacks              []SignalCallback
-	frameCallbacks               []FrameCallback
-	remoteSourceCallbacks        []RemoteSourceCallback
-	broadcastTimestampCallbacks  []BroadcastTimestampCallback
-	broadcastPartCallbacks       []BroadcastPartCallback
-	emojisCallbacks              []EmojisCallback
-	requestParticipantsCallbacks []RequestParticipantsCallback
-	outboundBlockCallbacks       []OutboundBlockCallback
-	subchainRequestCallbacks     []SubchainRequestCallback
+	handle                      *C.ntg_instance
+	mutex                       sync.RWMutex
+	connectionChangeCallbacks   []ConnectionChangeCallback
+	streamEndCallbacks          []StreamEndCallback
+	upgradeCallbacks            []UpgradeCallback
+	broadcastTimestampCallbacks []BroadcastTimestampCallback
+	broadcastPartCallbacks      []BroadcastPartCallback
 }
 
 var (

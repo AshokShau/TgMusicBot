@@ -9,13 +9,12 @@
 package config
 
 import (
-	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"slices"
 	"strings"
 
+	"github.com/AshokShau/gotdbot/logger"
 	_ "github.com/joho/godotenv/autoload"
 )
 
@@ -34,16 +33,17 @@ const (
 	defaultAutoPlay       = int32(10)
 	defaultAutoLeave      = false
 	defaultVideoPlayback  = true
-	defaultAudioBitrate   = int64(128000)
 )
 
+var log = logger.New()
+
 var (
-	ApiId          = getEnvInt32("API_ID", 0)
-	ApiHash        = os.Getenv("API_HASH")
-	Token          = os.Getenv("TOKEN")
-	DlBotToken     = os.Getenv("DL_BOT_TOKEN")
-	SessionStrings = getSessionStrings("STRING", defaultMaxSessions)
-	SessionType    = getEnv("SESSION_TYPE", defaultSessionType)
+	ApiId             = getEnvInt32("API_ID", 0)
+	ApiHash           = os.Getenv("API_HASH")
+	Token             = os.Getenv("TOKEN")
+	DlBotToken        = os.Getenv("DL_BOT_TOKEN")
+	AssistantSessions = getSessionStrings("STRING", defaultMaxSessions)
+	SessionType       = getEnv("SESSION_TYPE", defaultSessionType)
 
 	MongoUri = os.Getenv("MONGO_URI")
 	DbName   = getEnv("DB_NAME", defaultDBName)
@@ -59,7 +59,6 @@ var (
 	AutoPlayLimit     = getEnvInt32("AUTO_PLAY_LIMIT", defaultAutoPlay)
 	MaxFileSize       = getEnvInt64("MAX_FILE_SIZE", defaultMaxFileSize)
 	SongDurationLimit = getEnvInt32("SONG_DURATION_LIMIT", defaultSongDuration)
-	AudioBitrate      = getEnvInt64("AUDIO_BITRATE", defaultAudioBitrate)
 	DownloadsDir      = getEnv("DOWNLOADS_DIR", defaultDownloadsDir)
 
 	SupportGroup   = getEnv("SUPPORT_GROUP", defaultSupportGroup)
@@ -86,7 +85,7 @@ func LoadEnv() error {
 	}
 
 	if err := os.MkdirAll(DownloadsDir, 0o755); err != nil {
-		return errors.New("failed to create downloads directory")
+		return fmt.Errorf("create downloads directory: %w", err)
 	}
 
 	if len(cookiesUrl) == 0 {
@@ -94,7 +93,7 @@ func LoadEnv() error {
 	}
 
 	if err := os.MkdirAll(cookiesDr, 0o750); err != nil {
-		return errors.New("failed to create cookies directory")
+		return fmt.Errorf("create cookies directory: %w", err)
 	}
 
 	go saveAllCookies(cookiesUrl)
@@ -128,7 +127,7 @@ func validate() error {
 		)
 	}
 
-	if len(SessionStrings) == 0 {
+	if len(AssistantSessions) == 0 {
 		return fmt.Errorf(
 			"at least one session string is required (STRING or STRING1-%d)",
 			defaultMaxSessions,
@@ -142,12 +141,8 @@ func validate() error {
 	if SongDurationLimit <= 0 {
 		return fmt.Errorf("SONG_DURATION_LIMIT must be greater than 0")
 	}
-	if AudioBitrate < 6000 || AudioBitrate > 510000 {
-		return fmt.Errorf("AUDIO_BITRATE must be between 6000 and 510000 bits per second")
-	}
-
 	if !isValidService(DefaultService) {
-		slog.Warn("invalid default service, falling back to default",
+		log.Warn("invalid default service, falling back to default",
 			"service", DefaultService,
 			"default", defaultService,
 		)

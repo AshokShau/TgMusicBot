@@ -1,9 +1,6 @@
 package calls
 
-import (
-	"ashokshau/tgmusic/ntgcalls"
-	"fmt"
-)
+import "fmt"
 
 func (c *TelegramCalls) setPlayedTimeOffset(chatID int64, offset uint64) {
 	c.mu.Lock()
@@ -29,7 +26,7 @@ func (c *TelegramCalls) PlayedTime(chatId int64) (uint64, error) {
 		return 0, err
 	}
 
-	_time, err := acc.binding.Time(chatId, ntgcalls.CaptureStream)
+	_time, err := acc.binding.Time(chatId)
 	if err != nil {
 		logger.Warn("Failed to get played time", "error", err, "index", index)
 		return 0, fmt.Errorf("failed to get played time: %w", err)

@@ -86,11 +86,22 @@ typedef enum {
     NTG_MEDIA_SOURCE_UNKNOWN,
     NTG_MEDIA_SOURCE_FILE,
     NTG_MEDIA_SOURCE_SHELL,
-    NTG_MEDIA_SOURCE_FFMPEG,
     NTG_MEDIA_SOURCE_DEVICE,
     NTG_MEDIA_SOURCE_DESKTOP,
     NTG_MEDIA_SOURCE_EXTERNAL,
 } ntg_media_source;
+
+typedef enum {
+    NTG_FORMAT_PCM,
+    NTG_FORMAT_OGG,
+    NTG_FORMAT_I420,
+    NTG_FORMAT_MATROSKA,
+    NTG_FORMAT_AUTO,
+    NTG_FORMAT_WEBM,
+    NTG_FORMAT_MP4,
+    NTG_FORMAT_WAV,
+    NTG_FORMAT_FLAC,
+} ntg_format;
 
 typedef enum {
     NTG_STREAM_TYPE_AUDIO,
@@ -135,6 +146,17 @@ typedef enum {
     NTG_CALL_TYPE_P2P,
     NTG_CALL_TYPE_CONFERENCE,
 } ntg_call_type;
+
+typedef enum {
+    NTG_CODEC_PCM,
+    NTG_CODEC_OPUS,
+    NTG_CODEC_I420,
+    NTG_CODEC_H264,
+    NTG_CODEC_VP8,
+    NTG_CODEC_VP9,
+    NTG_CODEC_AV1,
+    NTG_CODEC_H265,
+} ntg_codec;
 
 typedef enum {
     NTG_MEDIA_SEGMENT_QUALITY_NONE,
@@ -188,7 +210,17 @@ typedef struct ntg_audio_description {
     char* input;
     bool keep_open;
     uint32_t* bitrate;
+    ntg_format* format;
+    uint32_t* max_delay_ms;
 } ntg_audio_description;
+
+typedef struct ntg_audio_info {
+    char* codec;
+    uint32_t sample_rate;
+    uint8_t channels;
+    bool supported;
+    bool passthrough;
+} ntg_audio_info;
 
 typedef struct ntg_call_info {
     ntg_stream_status playback;
@@ -211,6 +243,23 @@ typedef struct ntg_media_devices {
     size_t screen_len;
 } ntg_media_devices;
 
+typedef struct ntg_video_info {
+    char* codec;
+    uint16_t width;
+    uint16_t height;
+    double frame_rate;
+    bool b_frames;
+    bool supported;
+    bool passthrough;
+} ntg_video_info;
+
+typedef struct ntg_media_info {
+    char* container;
+    int64_t duration_ms;
+    ntg_audio_info* audio;
+    ntg_video_info* video;
+} ntg_media_info;
+
 typedef struct ntg_media_state {
     bool muted;
     bool video_paused;
@@ -226,6 +275,7 @@ typedef struct ntg_video_description {
     uint8_t fps;
     char* input;
     bool keep_open;
+    ntg_format* format;
 } ntg_video_description;
 
 typedef struct ntg_media_description {
@@ -240,6 +290,8 @@ typedef struct ntg_frame_data {
     ntg_video_rotation rotation;
     uint16_t width;
     uint16_t height;
+    ntg_codec codec;
+    bool keyframe;
 } ntg_frame_data;
 
 typedef struct ntg_participants_request {
@@ -334,9 +386,12 @@ NTG_C_EXPORT void ntg_connection_info_free(ntg_connection_info* value);
 NTG_C_EXPORT void ntg_remote_source_free(ntg_remote_source* value);
 NTG_C_EXPORT void ntg_subchain_request_free(ntg_subchain_request* value);
 NTG_C_EXPORT void ntg_audio_description_free(ntg_audio_description* value);
+NTG_C_EXPORT void ntg_audio_info_free(ntg_audio_info* value);
 NTG_C_EXPORT void ntg_call_info_free(ntg_call_info* value);
 NTG_C_EXPORT void ntg_device_info_free(ntg_device_info* value);
 NTG_C_EXPORT void ntg_media_devices_free(ntg_media_devices* value);
+NTG_C_EXPORT void ntg_video_info_free(ntg_video_info* value);
+NTG_C_EXPORT void ntg_media_info_free(ntg_media_info* value);
 NTG_C_EXPORT void ntg_media_state_free(ntg_media_state* value);
 NTG_C_EXPORT void ntg_video_description_free(ntg_video_description* value);
 NTG_C_EXPORT void ntg_media_description_free(ntg_media_description* value);
@@ -404,6 +459,17 @@ NTG_C_EXPORT ntg_result ntg_init_conference(
     const uint8_t* last_block, size_t last_block_len,
     ntg_conference_join_params* out
 );
+NTG_C_EXPORT ntg_result ntg_rejoin(
+    ntg_instance* handle,
+    int64_t chat_id,
+    char** out
+);
+NTG_C_EXPORT ntg_result ntg_rejoin_conference(
+    ntg_instance* handle,
+    int64_t chat_id,
+    const uint8_t* last_block, size_t last_block_len,
+    ntg_conference_join_params* out
+);
 NTG_C_EXPORT ntg_result ntg_connect(
     ntg_instance* handle,
     int64_t chat_id,
@@ -463,6 +529,24 @@ NTG_C_EXPORT ntg_result ntg_get_emojis_fingerprint(
     int64_t chat_id,
     char** out
 );
+NTG_C_EXPORT ntg_result ntg_get_e2e_participants(
+    ntg_instance* handle,
+    int64_t chat_id,
+    int64_t** out, size_t* out_len
+);
+NTG_C_EXPORT ntg_result ntg_encrypt_message(
+    ntg_instance* handle,
+    int64_t chat_id,
+    const uint8_t* data, size_t data_len,
+    uint8_t** out, size_t* out_len
+);
+NTG_C_EXPORT ntg_result ntg_decrypt_message(
+    ntg_instance* handle,
+    int64_t chat_id,
+    int64_t user_id,
+    const uint8_t* data, size_t data_len,
+    uint8_t** out, size_t* out_len
+);
 NTG_C_EXPORT ntg_result ntg_time(
     ntg_instance* handle,
     int64_t chat_id,
@@ -493,6 +577,11 @@ NTG_C_EXPORT ntg_result ntg_ping(
 );
 NTG_C_EXPORT ntg_result ntg_get_media_devices(
     ntg_media_devices* out
+);
+NTG_C_EXPORT ntg_result ntg_get_media_info(
+    const char* path,
+    ntg_stream_mode mode,
+    ntg_media_info* out
 );
 NTG_C_EXPORT ntg_result ntg_get_protocol(
     ntg_protocol* out
@@ -543,6 +632,12 @@ NTG_C_EXPORT ntg_result ntg_finish_subchain_request(
     ntg_instance* handle,
     int64_t chat_id,
     int32_t subchain
+);
+NTG_C_EXPORT ntg_result ntg_create_remove_block(
+    ntg_instance* handle,
+    int64_t chat_id,
+    const int64_t* user_ids, size_t user_ids_len,
+    uint8_t** out, size_t* out_len
 );
 NTG_C_EXPORT ntg_result ntg_calls(
     ntg_instance* handle,
@@ -645,6 +740,21 @@ typedef void (*ntg_update_emojis_callback_cb)(
     void* user_data
 );
 NTG_C_EXPORT ntg_result ntg_on_update_emojis_callback(ntg_instance* handle, ntg_update_emojis_callback_cb callback, void* user_data);
+
+typedef void (*ntg_e2e_failure_callback_cb)(
+    ntg_instance* handle,
+    int64_t chat_id,
+    void* user_data
+);
+NTG_C_EXPORT ntg_result ntg_on_e2e_failure_callback(ntg_instance* handle, ntg_e2e_failure_callback_cb callback, void* user_data);
+
+typedef void (*ntg_e2e_participants_callback_cb)(
+    ntg_instance* handle,
+    int64_t chat_id,
+    const int64_t* participants, size_t participants_len,
+    void* user_data
+);
+NTG_C_EXPORT ntg_result ntg_on_e2e_participants_callback(ntg_instance* handle, ntg_e2e_participants_callback_cb callback, void* user_data);
 
 #ifdef __cplusplus
 }
