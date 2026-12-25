@@ -78,7 +78,7 @@ func main() {
 	_ = os.Remove(tdDir)
 
 	manager := gotdbot.NewClientManager("")
-	_, key, _ := strings.Cut(config.Token, ":")
+	key := strings.SplitN(config.Token, ":", 2)[1]
 	clientConfig := &gotdbot.ClientOpts{
 		DatabaseDirectory:     tdDir,
 		FilesDirectory:        filepath.Join(downloadsDir, "main"),
@@ -130,7 +130,7 @@ func main() {
 	bot.LoadModules(client, cleanupScheduler.CancelChat)
 	msg := fmt.Sprintf("Bot started\nNtgCalls %s", ntgcalls.Version())
 	client.Logger.Info(msg)
-	if _, err := client.SendMessage(config.LoggerId, msg, nil); err != nil {
+	if _, err = client.SendMessage(config.LoggerId, msg, nil); err != nil {
 		log.Warnf("send startup message to logger chat: %v", err)
 	}
 	manager.Idle()

@@ -159,6 +159,12 @@ typedef enum {
 } ntg_codec;
 
 typedef enum {
+    NTG_HDR_MAPPING_AUTO,
+    NTG_HDR_MAPPING_CPU,
+    NTG_HDR_MAPPING_OFF,
+} ntg_hdr_mapping;
+
+typedef enum {
     NTG_MEDIA_SEGMENT_QUALITY_NONE,
     NTG_MEDIA_SEGMENT_QUALITY_THUMBNAIL,
     NTG_MEDIA_SEGMENT_QUALITY_MEDIUM,
@@ -276,6 +282,10 @@ typedef struct ntg_video_description {
     char* input;
     bool keep_open;
     ntg_format* format;
+    char* decoder;
+    char* encoder;
+    ntg_hdr_mapping* hdr;
+    bool* adaptive_fps;
 } ntg_video_description;
 
 typedef struct ntg_media_description {
@@ -293,6 +303,16 @@ typedef struct ntg_frame_data {
     ntg_codec codec;
     bool keyframe;
 } ntg_frame_data;
+
+typedef struct ntg_gpu_info {
+    char* id;
+    char* name;
+    char** decoders;
+    size_t decoders_len;
+    char** encoders;
+    size_t encoders_len;
+    bool is_software;
+} ntg_gpu_info;
 
 typedef struct ntg_participants_request {
     uint32_t* ssrcs;
@@ -396,6 +416,7 @@ NTG_C_EXPORT void ntg_media_state_free(ntg_media_state* value);
 NTG_C_EXPORT void ntg_video_description_free(ntg_video_description* value);
 NTG_C_EXPORT void ntg_media_description_free(ntg_media_description* value);
 NTG_C_EXPORT void ntg_frame_data_free(ntg_frame_data* value);
+NTG_C_EXPORT void ntg_gpu_info_free(ntg_gpu_info* value);
 NTG_C_EXPORT void ntg_participants_request_free(ntg_participants_request* value);
 NTG_C_EXPORT void ntg_ssrc_group_free(ntg_ssrc_group* value);
 NTG_C_EXPORT void ntg_frame_free(ntg_frame* value);
@@ -582,6 +603,9 @@ NTG_C_EXPORT ntg_result ntg_get_media_info(
     const char* path,
     ntg_stream_mode mode,
     ntg_media_info* out
+);
+NTG_C_EXPORT ntg_result ntg_get_gpus(
+    ntg_gpu_info** out, size_t* out_len
 );
 NTG_C_EXPORT ntg_result ntg_get_protocol(
     ntg_protocol* out
